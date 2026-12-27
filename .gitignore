@@ -9,3 +9,4 @@
 *.aab
 *.keystore
 *.jks
+/android/.kotlin
