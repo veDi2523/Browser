@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="/assets/ship-mark.svg">
+  <title></title>
+  <link rel="stylesheet" href="/shared/tokens.css">
+  <link rel="stylesheet" href="/shared/motion.css">
+  <link rel="stylesheet" href="/shared/pages.css">
+  <script src="/i18n.js"></script>
+  <script src="/shared/common.js"></script>
+  <script src="/about.js" defer></script>
+</head>
+<body>
+  <main class="about-page">
+    <span class="about-logo ship-mark" aria-hidden="true"></span>
+    <h1 data-i18n="about.title"></h1>
+    <p class="open-lead" data-i18n="about.tagline"></p>
+
+    <dl class="facts" aria-live="polite">
+      <div><dt data-i18n="about.versionLabel"></dt><dd id="version"></dd></div>
+      <div><dt data-i18n="about.engine"></dt><dd id="stat-engine"></dd></div>
+      <div><dt data-i18n="about.openTabs"></dt><dd id="stat-tabs">–</dd></div>
+      <div><dt data-i18n="about.awakeTabs"></dt><dd id="stat-awake">–</dd></div>
+      <div><dt data-i18n="about.sleepingTabs"></dt><dd id="stat-sleeping">–</dd></div>
+      <div><dt data-i18n="about.blocked"></dt><dd id="stat-blocked">–</dd></div>
+      <div>
+        <dt><label for="stat-saver-toggle" data-i18n="about.memorySaver"></label></dt>
+        <dd><input type="checkbox" class="switch" id="stat-saver-toggle" role="switch" disabled></dd>
+      </div>
+    </dl>
+
+    <div class="about-actions">
+      <button type="button" id="about-check-updates" class="btn"></button>
+      <span id="about-update-status" role="status"></span>
+    </div>
+
+    <nav class="about-links">
+      <a id="settings-link" data-i18n="about.settings"></a>
+      <a id="btn-stats" data-i18n="about.stats"></a>
+      <a id="repo" data-i18n="about.repository"></a>
+    </nav>
+    <p class="about-license" data-i18n="about.license"></p>
+  </main>
+</body>
+</html>

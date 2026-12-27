@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="/assets/ship-mark.svg">
+  <title></title>
+  <link rel="stylesheet" href="/shared/tokens.css">
+  <link rel="stylesheet" href="/shared/motion.css">
+  <link rel="stylesheet" href="/shared/pages.css">
+  <link rel="stylesheet" href="/error.css">
+  <script src="/i18n.js"></script>
+  <script src="/shared/common.js"></script>
+  <script src="/error.js" defer></script>
+</head>
+<body>
+  <main class="open-page" id="error-root" data-category="conn">
+    <div class="open-icon" aria-hidden="true">
+      <svg data-err-icon="broken-link" viewBox="0 0 24 24"><g transform="rotate(-45 12 12)"><path d="M9 7.8H6.7a4.2 4.2 0 0 0 0 8.4H9M15 7.8h2.3a4.2 4.2 0 0 1 0 8.4H15"/><path d="M12 5V2.8M12 21.2V19"/></g></svg>
+      <svg data-err-icon="offline" viewBox="0 0 24 24" hidden><path d="M7 18.2h10.2a3.9 3.9 0 0 0 .6-7.7 5.9 5.9 0 0 0-11.3-1.3A4.5 4.5 0 0 0 7 18.2Z"/><path d="m4 20.5 16-17"/></svg>
+      <svg data-err-icon="cert" viewBox="0 0 24 24" hidden><path d="M12 3.2 5 5.9v5.4c0 4.6 3 8 7 9.5 4-1.5 7-4.9 7-9.5V5.9Z"/><path d="M12 8v4.6M12 15.6v.01"/></svg>
+      <svg data-err-icon="ad_redirect" viewBox="0 0 24 24" hidden><path d="M12 3.2 5 5.9v5.4c0 4.6 3 8 7 9.5 4-1.5 7-4.9 7-9.5V5.9Z"/><path d="m9.4 9.4 5.2 5.2M14.6 9.4l-5.2 5.2"/></svg>
+      <svg data-err-icon="timeout" viewBox="0 0 24 24" hidden><circle cx="12" cy="12" r="8.6"/><path d="M12 7v5.2l3.4 2"/></svg>
+    </div>
+
+    <h1 id="err-title"></h1>
+    <p class="open-lead" id="err-body"></p>
+    <p class="open-lead" id="err-clean-host" hidden></p>
+
+    <section class="error-tips" id="err-tips" hidden>
+      <p data-i18n="errorPage.tryHeading"></p>
+      <ul>
+        <li data-i18n="errorPage.tipInternet"></li>
+        <li id="err-tip-typo"></li>
+        <li><button type="button" class="error-link" id="btn-proxy-tips" aria-expanded="false" aria-controls="err-proxy-panel" data-i18n="errorPage.tipProxyDns"></button></li>
+      </ul>
+      <div class="error-proxy" id="err-proxy-panel" hidden>
+        <p data-i18n="errorPage.proxyHintBody"></p>
+        <button type="button" class="btn" id="btn-open-net" data-i18n="errorPage.openSystemNetwork"></button>
+      </div>
+    </section>
+
+    <div class="open-actions" id="err-clean-box" hidden>
+      <button class="btn primary" id="btn-clean" type="button"></button>
+      <button class="btn" id="btn-allow-once" type="button" data-i18n="errorPage.allowOriginalOnce"></button>
+    </div>
+
+    <div class="open-actions">
+      <button class="btn primary" id="btn-retry" type="button" data-i18n="errorPage.retry"></button>
+      <button class="btn" id="btn-back" type="button" data-i18n="errorPage.goBack" hidden></button>
+      <button class="btn" id="btn-diag" type="button" data-i18n="errorPage.runDiagnostics"></button>
+      <button class="btn ghost" id="btn-allow-fallback" type="button" data-i18n="errorPage.allowOriginalOnce" hidden></button>
+    </div>
+
+    <section class="error-diag" id="err-diag-box" hidden aria-live="polite">
+      <h2 data-i18n="errorPage.diagTitle"></h2>
+      <ul id="err-diag-list"></ul>
+    </section>
+
+    <p class="error-code" id="err-code" hidden></p>
+  </main>
+</body>
+</html>

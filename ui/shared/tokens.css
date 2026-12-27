@@ -1,0 +1,724 @@
+/* Design tokens shared by the top bar and every internal page.
+   Default Dark by default. Theme, accent, corner style and density are
+   switched at runtime through CSS custom properties and data attributes
+   on <html> — zero extra RAM, no blur, no heavy shadows, no web fonts. */
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces (Default Dark) */
+  --bg-chrome: #0e1116;
+  --bg-page: #0b0e13;
+  --bg-sidebar: #101318;
+  --bg-surface: #13171f;
+  --bg-input: #141820;
+  --bg-card-inset: #10141b;
+  --bg-elevated: #1b2029;
+  --bg-hover: #1c222d;
+  --bg-active: #242b38;
+  --border-rgb: 255, 255, 255;
+  --border-subtle: rgba(var(--border-rgb), 0.07);
+  --border-strong: rgba(var(--border-rgb), 0.14);
+
+  /* Elevation: a hairline plus one tight shadow. Backdrops are always solid, so
+     the compositor can draw them without rastering full-window tiles. */
+  --shadow-panel: 0 0 0 1px var(--border-strong), 0 4px 10px rgba(0, 0, 0, 0.28);
+  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.32);
+
+  /* Text */
+  --text-primary: #eef1f6;
+  --text-secondary: #99a1b0;
+  --text-tertiary: #828a98;
+
+  /* Accent (overridden from settings). --accent-rgb feeds translucent tints. */
+  --accent: #5e8bff;
+  --accent-rgb: 94, 139, 255;
+  --accent-soft: rgba(var(--accent-rgb), 0.16);
+  /* common.js derives these three from the chosen accent and theme so every
+     accent keeps 4.5:1: text on surfaces, solid fills, and text on fills. */
+  --accent-text: #7a9fff;
+  --accent-fill: #4d72d1;
+  --accent-contrast: #ffffff;
+  --focus-ring: 0 0 0 2px rgba(var(--accent-rgb), 0.55);
+
+  /* Status */
+  --warning: #e8b45a;
+  --danger: #ff6b6b;
+  --success: #4cc38a;
+  --danger-fill: #c93c3c;
+
+  /* Tab group palette (dark themes) */
+  --group-blue: #60a5fa;
+  --group-purple: #a78bfa;
+  --group-pink: #f472b6;
+  --group-red: #f87171;
+  --group-orange: #fb923c;
+  --group-yellow: #facc15;
+  --group-green: #4ade80;
+  --group-teal: #2dd4bf;
+  --group-gray: #94a3b8;
+
+  /* Private browsing surfaces & badge */
+  --private-tint: #9d7bff;
+  --private-bg: rgba(157, 123, 255, 0.14);
+  --private-border: rgba(157, 123, 255, 0.34);
+  --private-chrome: #13111c;
+
+  /* Modal backdrop scrim (solid alpha, never blurred) */
+  --scrim: rgba(0, 0, 0, 0.56);
+
+  /* Sleeping tabs */
+  --sleep-opacity: 0.5;
+  --sleep-dot: var(--text-secondary);
+
+  /* Shape: "balanced" by default */
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius: 7px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-pill: 999px;
+
+  /* Type */
+  --font-sans: "Segoe UI Variable Text", system-ui, -apple-system, "Segoe UI", Inter, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 18px;
+  --text-2xl: 22px;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  /* Motion: short, cheap, only colour/opacity properties */
+  --ease: 120ms ease;
+
+  /* UI scale factor for internal pages */
+  --ui-scale: 1;
+}
+
+/* Curated themes (100% CSS custom properties, 0 MB extra RAM) */
+:root[data-theme="oled-black"] {
+  color-scheme: dark;
+  --bg-chrome: #000000;
+  --bg-page: #000000;
+  --bg-sidebar: #050608;
+  --bg-surface: #0c0d10;
+  --bg-input: #0e1014;
+  --bg-card-inset: #08090c;
+  --bg-elevated: #13151a;
+  --bg-hover: #17191f;
+  --bg-active: #20232b;
+  --border-subtle: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #f2f4f8;
+  --text-secondary: #9098a6;
+  --text-tertiary: #7b818d;
+}
+
+:root[data-theme="graphite"] {
+  color-scheme: dark;
+  --bg-chrome: #161719;
+  --bg-page: #141517;
+  --bg-sidebar: #18191c;
+  --bg-surface: #202225;
+  --bg-input: #1b1d20;
+  --bg-card-inset: #1a1b1e;
+  --bg-elevated: #26292d;
+  --bg-hover: #2a2d31;
+  --bg-active: #34383d;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --text-primary: #f0f1f3;
+  --text-secondary: #a6aab2;
+  --text-tertiary: #8d9198;
+}
+
+:root[data-theme="midnight"] {
+  color-scheme: dark;
+  --bg-chrome: #0a0f1a;
+  --bg-page: #080d17;
+  --bg-sidebar: #0c1220;
+  --bg-surface: #121a2b;
+  --bg-input: #101726;
+  --bg-card-inset: #0e1524;
+  --bg-elevated: #172136;
+  --bg-hover: #1b253b;
+  --bg-active: #24314c;
+  --border-rgb: 180, 205, 255;
+  --border-subtle: rgba(180, 205, 255, 0.09);
+  --border-strong: rgba(180, 205, 255, 0.16);
+  --text-primary: #edf2fc;
+  --text-secondary: #94a2bd;
+  --text-tertiary: #7f8ba3;
+}
+
+:root[data-theme="nord-dark"] {
+  color-scheme: dark;
+  --bg-chrome: #242933;
+  --bg-page: #222730;
+  --bg-sidebar: #262c36;
+  --bg-surface: #2e3440;
+  --bg-input: #292f3a;
+  --bg-card-inset: #272d37;
+  --bg-elevated: #353c4a;
+  --bg-hover: #3b4252;
+  --bg-active: #434c5e;
+  --border-rgb: 216, 222, 233;
+  --border-subtle: rgba(216, 222, 233, 0.09);
+  --border-strong: rgba(216, 222, 233, 0.17);
+  --text-primary: #eceff4;
+  --text-secondary: #bac4d1;
+  --text-tertiary: #9fa9bc;
+  --warning: #ebcb8b;
+  --danger: #d0979e;
+  --success: #a3be8c;
+}
+
+:root[data-theme="clean-light"] {
+  color-scheme: light;
+  --bg-chrome: #f1f3f6;
+  --bg-page: #f6f7f9;
+  --bg-sidebar: #eef0f4;
+  --bg-surface: #ffffff;
+  --bg-input: #ffffff;
+  --bg-card-inset: #f3f5f8;
+  --bg-elevated: #ffffff;
+  --bg-hover: #e7eaf0;
+  --bg-active: #dce1ea;
+  --border-rgb: 15, 23, 42;
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.18);
+  --shadow-panel: 0 0 0 1px var(--border-strong), 0 2px 8px rgba(15, 23, 42, 0.08);
+  --shadow-card: 0 8px 24px rgba(15, 23, 42, 0.10);
+  --text-primary: #14171f;
+  --text-secondary: #49515f;
+  --text-tertiary: #646c7c;
+  --warning: #93631f;
+  --danger: #c63839;
+  --success: #1e7c51;
+  --accent-soft: rgba(var(--accent-rgb), 0.14);
+  --private-chrome: #efecf8;
+  --private-tint: #6c47d9;
+  --private-bg: rgba(108, 71, 217, 0.12);
+  --private-border: rgba(108, 71, 217, 0.3);
+  --scrim: rgba(15, 23, 42, 0.42);
+}
+
+:root[data-theme="clean-light"],
+:root[data-polarity="light"] {
+  /* Tab group palette (light themes) */
+  --group-blue: #2563eb;
+  --group-purple: #7c3aed;
+  --group-pink: #db2777;
+  --group-red: #dc2626;
+  --group-orange: #ea580c;
+  --group-yellow: #ca8a04;
+  --group-green: #16a34a;
+  --group-teal: #0d9488;
+  --group-gray: #64748b;
+}
+
+:root[data-theme="catppuccin-mocha"] {
+  color-scheme: dark;
+  --bg-chrome: #181825;
+  --bg-page: #161622;
+  --bg-sidebar: #181825;
+  --bg-surface: #1e1e2e;
+  --bg-input: #1b1b29;
+  --bg-card-inset: #191926;
+  --bg-elevated: #252638;
+  --bg-hover: #2a2b3d;
+  --bg-active: #313244;
+  --border-rgb: 205, 214, 244;
+  --border-subtle: rgba(205, 214, 244, 0.08);
+  --border-strong: rgba(205, 214, 244, 0.16);
+  --text-primary: #cdd6f4;
+  --text-secondary: #a6adc8;
+  --text-tertiary: #898fa7;
+  --warning: #f9e2af;
+  --danger: #f38ba8;
+  --success: #a6e3a1;
+}
+
+:root[data-theme="tokyo-night"] {
+  color-scheme: dark;
+  --bg-chrome: #16161e;
+  --bg-page: #13141c;
+  --bg-sidebar: #16161e;
+  --bg-surface: #1a1b26;
+  --bg-input: #181924;
+  --bg-card-inset: #161722;
+  --bg-elevated: #202333;
+  --bg-hover: #24283b;
+  --bg-active: #2f3549;
+  --border-rgb: 192, 202, 245;
+  --border-subtle: rgba(192, 202, 245, 0.08);
+  --border-strong: rgba(192, 202, 245, 0.16);
+  --text-primary: #c0caf5;
+  --text-secondary: #9aa5ce;
+  --text-tertiary: #808ab4;
+  --warning: #e0af68;
+  --danger: #f7768e;
+  --success: #9ece6a;
+}
+
+:root[data-theme="rose-pine"] {
+  color-scheme: dark;
+  --bg-chrome: #191724;
+  --bg-page: #161420;
+  --bg-sidebar: #191724;
+  --bg-surface: #1f1d2e;
+  --bg-input: #1c1a2a;
+  --bg-card-inset: #1a1826;
+  --bg-elevated: #252236;
+  --bg-hover: #26233a;
+  --bg-active: #312e47;
+  --border-rgb: 224, 222, 244;
+  --border-subtle: rgba(224, 222, 244, 0.09);
+  --border-strong: rgba(224, 222, 244, 0.17);
+  --text-primary: #e0def4;
+  --text-secondary: #a5a1bd;
+  --text-tertiary: #8e8aa5;
+  --warning: #f6c177;
+  --danger: #eb6f92;
+  --success: #9ccfd8;
+}
+
+:root[data-theme="warm-charcoal"] {
+  color-scheme: dark;
+  --bg-chrome: #171514;
+  --bg-page: #141211;
+  --bg-sidebar: #171514;
+  --bg-surface: #201d1b;
+  --bg-input: #1c1917;
+  --bg-card-inset: #1a1715;
+  --bg-elevated: #272320;
+  --bg-hover: #2a2623;
+  --bg-active: #35302c;
+  --border-rgb: 240, 234, 226;
+  --border-subtle: rgba(240, 234, 226, 0.08);
+  --border-strong: rgba(240, 234, 226, 0.16);
+  --text-primary: #f0eae2;
+  --text-secondary: #aca499;
+  --text-tertiary: #948c83;
+  --warning: #e5b567;
+  --danger: #e06c75;
+  --success: #84b887;
+}
+
+/* Border intensity */
+:root[data-borders="none"] {
+  --border-subtle: transparent;
+  --border-strong: transparent;
+}
+
+:root[data-borders="subtle"] {
+  --border-subtle: rgba(var(--border-rgb), 0.08);
+  --border-strong: rgba(var(--border-rgb), 0.15);
+}
+
+:root[data-borders="crisp"] {
+  --border-subtle: rgba(var(--border-rgb), 0.17);
+  --border-strong: rgba(var(--border-rgb), 0.30);
+}
+
+:root[data-theme="clean-light"][data-borders="subtle"],
+:root[data-polarity="light"][data-borders="subtle"] {
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.18);
+}
+
+:root[data-theme="clean-light"][data-borders="crisp"],
+:root[data-polarity="light"][data-borders="crisp"] {
+  --border-subtle: rgba(15, 23, 42, 0.18);
+  --border-strong: rgba(15, 23, 42, 0.32);
+}
+
+/* UI font stacks (OS-installed only, zero web fonts) */
+:root[data-font="system"] {
+  --font-sans: "Segoe UI Variable Text", system-ui, -apple-system, "Segoe UI", Inter, sans-serif;
+}
+
+:root[data-font="sans"] {
+  --font-sans: "Segoe UI", "Helvetica Neue", Helvetica, Arial, "Liberation Sans", sans-serif;
+}
+
+:root[data-font="geometric"] {
+  --font-sans: "Avenir Next", Avenir, "Century Gothic", "Tw Cen MT", "Trebuchet MS", system-ui, sans-serif;
+}
+
+:root[data-font="mono"] {
+  --font-sans: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+}
+
+/* Motion preferences */
+:root[data-motion="smooth"] {
+  --ease: 120ms ease;
+}
+
+:root[data-motion="snappy"] {
+  --ease: 60ms ease;
+}
+
+:root[data-motion="reduced"],
+:root[data-energy-saver="true"] {
+  --ease: 0ms;
+}
+
+/* UI scale tokens (safe for fixed chrome heights; pages may also opt into --ui-scale) */
+:root[data-ui-scale="90"] {
+  --ui-scale: 0.9;
+  --text-xs: 10px;
+  --text-sm: 11px;
+  --text-md: 12px;
+  --text-lg: 13.5px;
+  --text-xl: 16px;
+  --text-2xl: 20px;
+}
+
+:root[data-ui-scale="95"] {
+  --ui-scale: 0.95;
+  --text-xs: 10.5px;
+  --text-sm: 11.5px;
+  --text-md: 12.5px;
+  --text-lg: 14px;
+  --text-xl: 17px;
+  --text-2xl: 21px;
+}
+
+:root[data-ui-scale="100"] {
+  --ui-scale: 1;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 18px;
+  --text-2xl: 22px;
+}
+
+:root[data-ui-scale="105"] {
+  --ui-scale: 1.05;
+  --text-xs: 11.5px;
+  --text-sm: 12.5px;
+  --text-md: 13.5px;
+  --text-lg: 16px;
+  --text-xl: 19px;
+  --text-2xl: 23px;
+}
+
+:root[data-ui-scale="110"] {
+  --ui-scale: 1.1;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14.5px;
+  --text-lg: 16.5px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+}
+
+:root[data-corners="sharp"] {
+  --radius-xs: 1px;
+  --radius-sm: 2px;
+  --radius: 3px;
+  --radius-lg: 4px;
+  --radius-xl: 5px;
+  --radius-pill: 4px;
+}
+
+:root[data-corners="rounded"] {
+  --radius-xs: 5px;
+  --radius-sm: 8px;
+  --radius: 11px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-page);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+
+h1,
+h2,
+h3,
+p,
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: default;
+}
+
+:focus {
+  outline: none;
+}
+
+:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+::selection {
+  background: rgba(var(--accent-rgb), 0.35);
+}
+
+svg.icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Pure vector ship outline mark for internal UI (inherits exact theme color via CSS mask) */
+.ship-mark {
+  display: inline-block;
+  flex: none;
+  background-color: currentColor;
+  -webkit-mask: url("/assets/ship-mark.svg") center / contain no-repeat;
+  mask: url("/assets/ship-mark.svg") center / contain no-repeat;
+}
+
+/* Up to 24px the full drawing turns into a smudge: same ship, no inner lines. */
+.ship-mark.small {
+  -webkit-mask-image: url("/assets/ship-mark-small.svg");
+  mask-image: url("/assets/ship-mark-small.svg");
+}
+
+/* ---------- Shared Custom Form Controls ---------- */
+
+/* Precision Range Slider (zero raw OS blue slider) */
+input[type="range"],
+input[type="range"].mb-range {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 4px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(
+    to right,
+    var(--accent) 0%,
+    var(--accent) var(--range-pct, 50%),
+    var(--bg-active) var(--range-pct, 50%),
+    var(--bg-active) 100%
+  );
+  cursor: pointer;
+}
+
+input[type="range"]:focus-visible,
+input[type="range"].mb-range:focus-visible {
+  box-shadow: none;
+}
+
+input[type="range"]::-webkit-slider-thumb,
+input[type="range"].mb-range::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 0 0 1px var(--border-strong);
+  cursor: pointer;
+  transition: transform var(--dur-fast, 140ms) var(--ease-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+
+input[type="range"]:hover:not(:disabled)::-webkit-slider-thumb,
+input[type="range"]:active:not(:disabled)::-webkit-slider-thumb,
+input[type="range"].mb-range:hover:not(:disabled)::-webkit-slider-thumb,
+input[type="range"].mb-range:active:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.12);
+}
+
+input[type="range"]:focus-visible::-webkit-slider-thumb,
+input[type="range"].mb-range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 1px var(--border-strong), var(--focus-ring);
+}
+
+input[type="range"]::-moz-range-track,
+input[type="range"].mb-range::-moz-range-track {
+  height: 4px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+}
+
+input[type="range"]::-moz-range-thumb,
+input[type="range"].mb-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 0 0 1px var(--border-strong);
+  cursor: pointer;
+  transition: transform var(--dur-fast, 140ms) var(--ease-standard, cubic-bezier(0.2, 0, 0, 1));
+}
+
+input[type="range"]:hover:not(:disabled)::-moz-range-thumb,
+input[type="range"]:active:not(:disabled)::-moz-range-thumb,
+input[type="range"].mb-range:hover:not(:disabled)::-moz-range-thumb,
+input[type="range"].mb-range:active:not(:disabled)::-moz-range-thumb {
+  transform: scale(1.12);
+}
+
+input[type="range"]:focus-visible::-moz-range-thumb,
+input[type="range"].mb-range:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 1px var(--border-strong), var(--focus-ring);
+}
+
+input[type="range"]:disabled,
+input[type="range"].mb-range:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Refined Toggle Switch (34x19px track, 13px knob) */
+input[type="checkbox"].switch {
+  position: relative;
+  width: 34px;
+  height: 19px;
+  flex: none;
+  appearance: none;
+  -webkit-appearance: none;
+  margin: 0;
+  padding: 0;
+  border-radius: 999px;
+  background: var(--bg-active);
+  border: 1px solid var(--border-strong);
+  cursor: pointer;
+  transition: background-color var(--ease), border-color var(--ease);
+}
+
+input[type="checkbox"].switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  transition:
+    transform var(--dur-fast, 140ms) var(--ease-standard, cubic-bezier(0.2, 0, 0, 1)),
+    background-color var(--ease);
+}
+
+input[type="checkbox"].switch:hover:not(:disabled) {
+  border-color: rgba(var(--border-rgb), 0.26);
+}
+
+input[type="checkbox"].switch:hover:not(:disabled)::after {
+  background: var(--text-primary);
+}
+
+input[type="checkbox"].switch:active:not(:disabled)::after {
+  transform: scale(0.92);
+}
+
+input[type="checkbox"].switch:checked {
+  background: var(--accent-fill);
+  border-color: transparent;
+}
+
+input[type="checkbox"].switch:checked::after {
+  transform: translateX(15px);
+  background: var(--accent-contrast);
+}
+
+input[type="checkbox"].switch:checked:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+
+input[type="checkbox"].switch:checked:hover:not(:disabled)::after {
+  background: var(--accent-contrast);
+}
+
+input[type="checkbox"].switch:checked:active:not(:disabled)::after {
+  transform: translateX(15px) scale(0.92);
+}
+
+input[type="checkbox"].switch:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+
+input[type="checkbox"].switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ---------- Refined Scrollbars ---------- */
+
+/* Not the standard properties: setting them turns these rules off, and WebKitGTK
+   then draws an expanding bar on top of the buttons at the right edge. */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: var(--radius-pill);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-tertiary);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
