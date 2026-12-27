@@ -13,7 +13,7 @@ import java.io.ByteArrayInputStream
 
 /**
  * Intercepts requests through Gunwale's Rust core:
- * - Serves `https://gunwale.internal/*` directly from embedded minified assets with CSP.
+ * - Serves `https://gunwale.internal/` directly from embedded minified assets with CSP.
  * - Routes HTTP/HTTPS requests through `NativeBridge.checkRequest` for tracking-param
  *   stripping, HTTPS-Only upgrades / POST interstitial, and `adblock::RuleEngine` blocking.
  * - Handles external intents (`tel:`, `mailto:`, `geo:`, `intent:`) safely.
