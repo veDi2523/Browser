@@ -172,9 +172,12 @@ pub struct BrowserCore {
     private_tabs: HashSet<TabId>,
     temp_allowed_http: HashSet<String>,
     temp_allowed_adblock: HashSet<String>,
+    private_temp_allowed_http: HashSet<String>,
+    private_temp_allowed_adblock: HashSet<String>,
     dialogs: HashMap<TabId, DialogGuard>,
-    /// Synthetic monotonic clock origin for deterministic tests (`elapsed_ms`).
+    #[cfg(test)]
     origin_instant: Instant,
+    #[cfg(test)]
     virtual_now_ms: Option<i64>,
     /// Test-only override for sleep duration (in ms) so tests do not wait 5 minutes.
     sleep_after_override_ms: Option<i64>,
@@ -268,8 +271,12 @@ impl BrowserCore {
             private_tabs: HashSet::new(),
             temp_allowed_http: HashSet::new(),
             temp_allowed_adblock: HashSet::new(),
+            private_temp_allowed_http: HashSet::new(),
+            private_temp_allowed_adblock: HashSet::new(),
             dialogs: HashMap::new(),
+            #[cfg(test)]
             origin_instant: now,
+            #[cfg(test)]
             virtual_now_ms: None,
             sleep_after_override_ms: None,
             store,
@@ -284,10 +291,13 @@ impl BrowserCore {
     }
 
     fn now_instant(&self) -> Instant {
-        match self.virtual_now_ms {
-            Some(ms) if ms >= 0 => self.origin_instant + Duration::from_millis(ms as u64),
-            _ => Instant::now(),
+        #[cfg(test)]
+        if let Some(ms) = self.virtual_now_ms
+            && ms >= 0
+        {
+            return self.origin_instant + Duration::from_millis(ms as u64);
         }
+        Instant::now()
     }
 
     pub fn is_private(&self, tab_id: TabId) -> bool {
@@ -366,6 +376,10 @@ impl BrowserCore {
     pub fn close_tab(&mut self, id: u64) -> String {
         let now = self.now_instant();
         self.private_tabs.remove(&id);
+        if self.private_tabs.is_empty() {
+            self.private_temp_allowed_http.clear();
+            self.private_temp_allowed_adblock.clear();
+        }
         self.dialogs.remove(&id);
         let _ = self.tabs.close(id, now);
         self.list_tabs_json()
@@ -374,6 +388,8 @@ impl BrowserCore {
     /// Close every private tab immediately.
     pub fn close_private_tabs(&mut self) -> String {
         let ids: Vec<TabId> = self.private_tabs.drain().collect();
+        self.private_temp_allowed_http.clear();
+        self.private_temp_allowed_adblock.clear();
         let now = self.now_instant();
         for id in ids {
             self.dialogs.remove(&id);
@@ -435,10 +451,15 @@ impl BrowserCore {
         } else {
             target
         };
+        let temp_http = if self.is_private(tab_id) {
+            &self.private_temp_allowed_http
+        } else {
+            &self.temp_allowed_http
+        };
         let final_url = privacy::https_upgrade_target(
             &cleaned,
             self.config.privacy.https_only,
-            &self.temp_allowed_http,
+            temp_http,
             &self.config.privacy.site_exceptions,
         )
         .unwrap_or(cleaned);
@@ -531,8 +552,8 @@ impl BrowserCore {
         let kind = infer_resource_type(is_main_frame, url, sec_fetch_dest, accept);
         let rtype = resource_type_name(kind).to_string();
 
-        // Internal virtual origin is always allowed (served by `serve_internal`).
-        if url.starts_with(protocol::INTERNAL_ORIGIN) {
+        // Strictly check exact internal origin (never matches `https://gunwale.internal.evil.com`).
+        if protocol::is_internal_origin_url(url) {
             return RequestDecision {
                 action: RequestAction::Allow,
                 redirect_url: None,
@@ -551,6 +572,16 @@ impl BrowserCore {
 
         let private = self.is_private(tab_id);
         let method_upper = method.trim().to_ascii_uppercase();
+        let temp_http = if private {
+            &self.private_temp_allowed_http
+        } else {
+            &self.temp_allowed_http
+        };
+        let temp_adblock = if private {
+            &self.private_temp_allowed_adblock
+        } else {
+            &self.temp_allowed_adblock
+        };
 
         if is_main_frame {
             // HTTPS-Only: NEVER replay POST bodies on plain HTTP — route to interstitial.
@@ -558,7 +589,7 @@ impl BrowserCore {
                 if privacy::https_upgrade_target(
                     url,
                     self.config.privacy.https_only,
-                    &self.temp_allowed_http,
+                    temp_http,
                     &self.config.privacy.site_exceptions,
                 )
                 .is_some()
@@ -602,7 +633,7 @@ impl BrowserCore {
             if let Some(upgraded) = privacy::https_upgrade_target(
                 &next,
                 self.config.privacy.https_only,
-                &self.temp_allowed_http,
+                temp_http,
                 &self.config.privacy.site_exceptions,
             ) {
                 next = upgraded;
@@ -642,7 +673,7 @@ impl BrowserCore {
                 .paused_sites
                 .iter()
                 .any(|p| p.eq_ignore_ascii_case(&host))
-                || self.temp_allowed_adblock.contains(&host.to_ascii_lowercase()))
+                || temp_adblock.contains(&host.to_ascii_lowercase()))
         {
             return RequestDecision {
                 action: RequestAction::Allow,
@@ -658,8 +689,9 @@ impl BrowserCore {
             if !private {
                 let dom = navigation::host_of(url);
                 let is_tracker = !adblock::same_site(url, source);
+                // Record in memory; flushed on page finish / saveSession / getStats / shutdown
+                // to avoid blocking WebView IO threads with synchronous SQLite commits.
                 self.stats_recorder.record_ad_blocked(dom.as_deref(), is_tracker);
-                self.flush_stats();
             }
             return RequestDecision {
                 action: RequestAction::Block,
@@ -696,6 +728,14 @@ impl BrowserCore {
 
     /// Evaluate which background tabs should be destroyed by Memory Saver now,
     /// and when the single cancellable foreground timer should next fire.
+    /// Always uses monotonic `Instant::now()` in production so device uptime
+    /// never skews deadlines.
+    pub fn evaluate_sleep_now(&mut self, low_memory: bool) -> SleepPlan {
+        let now = self.now_instant();
+        self.evaluate_sleep_internal(now, low_memory)
+    }
+
+    #[cfg(test)]
     pub fn evaluate_sleep(&mut self, now_ms: i64, low_memory: bool) -> SleepPlan {
         self.virtual_now_ms = Some(now_ms);
         let now = self.now_instant();
@@ -814,62 +854,93 @@ impl BrowserCore {
         match msg {
             IpcMessage::VaultSavePassword { entry } => {
                 if private {
-                    return json!({"ok": false, "error": "vault is disabled in Private Browsing"})
+                    return json!({"type": "vaultSaved", "kind": "password", "ok": false, "error": "vault is disabled in Private Browsing"})
                         .to_string();
                 }
                 match self.with_vault(|v| v.save_password(&entry)) {
-                    Ok(id) => json!({"ok": true, "id": id}).to_string(),
-                    Err(e) => json!({"ok": false, "error": e}).to_string(),
+                    Ok(saved) => json!({"type": "vaultSaved", "kind": "password", "ok": true, "entry": saved}).to_string(),
+                    Err(e) => json!({"type": "vaultSaved", "kind": "password", "ok": false, "error": e}).to_string(),
                 }
             }
             IpcMessage::VaultDeletePassword { id } => {
                 if private {
-                    return json!({"ok": false, "error": "vault is disabled in Private Browsing"})
+                    return json!({"type": "vaultDeleted", "kind": "password", "ok": false, "id": id, "error": "vault is disabled in Private Browsing"})
                         .to_string();
                 }
                 match self.with_vault(|v| v.delete_password(id)) {
-                    Ok(_) => json!({"ok": true}).to_string(),
-                    Err(e) => json!({"ok": false, "error": e}).to_string(),
+                    Ok(_) => json!({"type": "vaultDeleted", "kind": "password", "ok": true, "id": id}).to_string(),
+                    Err(e) => json!({"type": "vaultDeleted", "kind": "password", "ok": false, "id": id, "error": e}).to_string(),
                 }
             }
             IpcMessage::VaultList => {
                 if private {
-                    return json!({"ok": false, "error": "vault is disabled in Private Browsing"})
+                    return json!({"type": "vaultData", "ok": false, "isPrivate": true, "error": "vault is disabled in Private Browsing", "passwords": []})
                         .to_string();
                 }
                 match self.with_vault(|v| {
                     Ok(json!({
-                        "passwords": v.list_passwords(),
-                        "payments": v.list_payments(),
-                        "contacts": v.list_contacts(),
-                        "documents": v.list_documents(),
+                        "type": "vaultData",
+                        "ok": true,
+                        "isPrivate": false,
+                        "passwords": v.list_passwords()?,
+                        "payments": v.list_payments()?,
+                        "contacts": v.list_contacts()?,
+                        "documents": v.list_documents()?,
                     }))
                 }) {
-                    Ok(data) => json!({"ok": true, "data": data}).to_string(),
-                    Err(e) => json!({"ok": false, "error": e}).to_string(),
+                    Ok(data) => data.to_string(),
+                    Err(e) => json!({"type": "vaultData", "ok": false, "isPrivate": false, "error": e, "passwords": []}).to_string(),
                 }
             }
             IpcMessage::GetHistory { query, offset } => {
-                let items = self.store.history(&query, 200, offset).unwrap_or_default();
-                json!({"ok": true, "items": items}).to_string()
+                let page_size = 100usize;
+                let mut entries = self
+                    .store
+                    .history(&query, page_size + 1, offset)
+                    .unwrap_or_default();
+                let more = entries.len() > page_size;
+                entries.truncate(page_size);
+                json!({
+                    "type": "history",
+                    "ok": true,
+                    "query": query,
+                    "offset": offset,
+                    "entries": entries,
+                    "more": more,
+                })
+                .to_string()
             }
             IpcMessage::DeleteHistory { url } => {
+                if private {
+                    return json!({"ok": false, "error": "denied in Private Browsing"}).to_string();
+                }
                 let _ = self.store.delete_history_url(&url);
                 json!({"ok": true}).to_string()
             }
             IpcMessage::GetBookmarks { query } => {
                 let items = self.store.bookmarks(&query).unwrap_or_default();
-                json!({"ok": true, "items": items}).to_string()
+                let folders = self.store.list_bookmark_folders();
+                json!({"type": "bookmarks", "ok": true, "items": items, "folders": folders}).to_string()
+            }
+            IpcMessage::GetBookmarkFolders => {
+                let folders = self.store.list_bookmark_folders();
+                json!({"type": "bookmarkFolders", "ok": true, "folders": folders}).to_string()
             }
             IpcMessage::RemoveBookmark { url } => {
+                if private {
+                    return json!({"ok": false, "error": "denied in Private Browsing"}).to_string();
+                }
                 let _ = self.store.remove_bookmark(&url);
-                json!({"ok": true}).to_string()
+                json!({"type": "bookmarksChanged", "ok": true}).to_string()
             }
             IpcMessage::GetDownloads => {
                 let items = self.store.downloads(200).unwrap_or_default();
-                json!({"ok": true, "items": items}).to_string()
+                json!({"type": "downloads", "ok": true, "items": items}).to_string()
             }
             IpcMessage::RemoveDownload { id } => {
+                if private {
+                    return json!({"ok": false, "error": "denied in Private Browsing"}).to_string();
+                }
                 if let Some(num) = id.strip_prefix('d').and_then(|s| s.parse::<i64>().ok()) {
                     let _ = self.store.remove_download(num);
                 }
@@ -879,16 +950,31 @@ impl BrowserCore {
                 self.flush_stats();
                 let r = StatsRange::parse(&range);
                 let snap = self.store.query_stats(r).ok();
-                json!({"ok": true, "stats": snap}).to_string()
+                json!({"type": "statsData", "ok": true, "stats": snap}).to_string()
             }
             IpcMessage::ResetStats { .. } => {
+                if private {
+                    return json!({"ok": false, "error": "denied in Private Browsing"}).to_string();
+                }
                 let _ = self.store.reset_stats();
-                json!({"ok": true}).to_string()
+                json!({"type": "statsReset", "ok": true}).to_string()
             }
             IpcMessage::GetState => {
+                self.flush_stats();
+                let stats_snap = self.store.query_stats(StatsRange::All).ok();
+                let target_url = actual_url
+                    .split_once('?')
+                    .and_then(|(_, q)| q.split('&').find_map(|kv| kv.strip_prefix("url=")))
+                    .map(|u| percent_encoding::percent_decode_str(u).decode_utf8_lossy().into_owned())
+                    .unwrap_or_default();
                 json!({
+                    "type": "state",
                     "ok": true,
                     "config": &self.config,
+                    "appearance": &self.config.appearance,
+                    "isPrivate": private,
+                    "targetUrl": target_url,
+                    "stats": stats_snap,
                     "name": branding::APP_NAME,
                     "version": branding::APP_VERSION,
                     "displayVersion": branding::display_version(),
@@ -899,25 +985,36 @@ impl BrowserCore {
                 .to_string()
             }
             IpcMessage::SaveConfig { config: new_cfg } => {
+                if private {
+                    return json!({"ok": false, "error": "cannot modify settings from Private Browsing"}).to_string();
+                }
                 self.config = *new_cfg;
                 self.config.sanitize();
                 self.rebuild_adblock();
                 self.save_config();
-                json!({"ok": true, "config": &self.config}).to_string()
+                json!({"type": "state", "ok": true, "config": &self.config, "appearance": &self.config.appearance}).to_string()
             }
             IpcMessage::HttpsWarningAction { action, url } => {
                 match action {
                     ipc::HttpsWarningAction::ContinueOnce | ipc::HttpsWarningAction::AllowSite => {
+                        if !url.starts_with("http://") && !url.starts_with("https://") {
+                            return json!({"ok": false, "error": "invalid target scheme"}).to_string();
+                        }
+                        if matches!(action, ipc::HttpsWarningAction::AllowSite) && private {
+                            return json!({"ok": false, "error": "cannot save site exception in Private Browsing"}).to_string();
+                        }
                         if let Some(host) = navigation::host_of(&url) {
                             let key = host.to_ascii_lowercase();
                             if matches!(action, ipc::HttpsWarningAction::AllowSite) {
                                 self.config
                                     .privacy
                                     .site_exceptions
-                                    .entry(key.clone())
+                                    .entry(key)
                                     .or_default()
                                     .allow_http = true;
                                 self.save_config();
+                            } else if private {
+                                self.private_temp_allowed_http.insert(key);
                             } else {
                                 self.temp_allowed_http.insert(key);
                             }
@@ -928,19 +1025,45 @@ impl BrowserCore {
                 }
             }
             IpcMessage::CompleteOnboarding => {
+                if private {
+                    return json!({"ok": false, "error": "cannot modify onboarding in Private Browsing"}).to_string();
+                }
                 self.config.onboarding_completed = true;
                 self.save_config();
                 json!({"ok": true}).to_string()
             }
             IpcMessage::ErrorPageAction { action } => {
+                let failed_url = actual_url
+                    .split_once('?')
+                    .and_then(|(_, q)| q.split('&').find_map(|kv| kv.strip_prefix("url=")))
+                    .map(|u| percent_encoding::percent_decode_str(u).decode_utf8_lossy().into_owned())
+                    .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
                 match action.as_str() {
-                    "retry" => json!({"ok": true, "action": "reload"}).to_string(),
+                    "retry" => match failed_url {
+                        Some(u) => json!({"ok": true, "action": "load", "url": u}).to_string(),
+                        None => json!({"ok": true, "action": "reload"}).to_string(),
+                    },
                     "back" => json!({"ok": true, "action": "back"}).to_string(),
-                    "allowOnce" => json!({"ok": true, "action": "allowOnce"}).to_string(),
-                    _ => json!({"ok": true}).to_string(),
+                    "allowOnce" => {
+                        if let Some(ref u) = failed_url
+                            && let Some(host) = navigation::host_of(u)
+                        {
+                            let key = host.to_ascii_lowercase();
+                            if private {
+                                self.private_temp_allowed_adblock.insert(key);
+                            } else {
+                                self.temp_allowed_adblock.insert(key);
+                            }
+                        }
+                        match failed_url {
+                            Some(u) => json!({"ok": true, "action": "load", "url": u}).to_string(),
+                            None => json!({"ok": true, "action": "allowOnce"}).to_string(),
+                        }
+                    }
+                    _ => json!({"ok": false, "error": "unsupported error action"}).to_string(),
                 }
             }
-            _ => json!({"ok": true, "unhandled": true}).to_string(),
+            _ => json!({"ok": false, "error": "unsupported command on Android"}).to_string(),
         }
     }
 
@@ -1023,9 +1146,12 @@ impl BrowserCore {
         json!({"suggestions": items}).to_string()
     }
 
-    /// Toggle bookmark on current tab's URL (no-op in Private Mode).
+    /// Toggle bookmark on current tab's URL (no-op in Private Mode or non-HTTP(S) URLs).
     pub fn toggle_bookmark(&mut self, tab_id: u64, url: &str, title: &str) -> bool {
         if self.is_private(tab_id) {
+            return false;
+        }
+        if !url.starts_with("http://") && !url.starts_with("https://") {
             return false;
         }
         let display = protocol::display_url_of(url);
@@ -1303,5 +1429,143 @@ mod tests {
         );
         assert_eq!(d.action, RequestAction::Redirect);
         assert_eq!(d.redirect_url.as_deref(), Some("https://example.com/article?ok=1"));
+    }
+
+    #[test]
+    fn internal_ipc_returns_typed_envelopes_matching_ui_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = test_core(dir.path());
+        let tab = core.new_tab(Some("https://example.com/hello"), false);
+        core.on_page_finished(tab, "https://example.com/hello", "Hello");
+
+        let state: Value = serde_json::from_str(&core.handle_ipc(
+            tab,
+            "https://gunwale.internal/settings/",
+            true,
+            r#"{"cmd":"getState"}"#,
+        ))
+        .unwrap();
+        assert_eq!(state["type"], "state");
+        assert!(state["appearance"].is_object());
+        assert_eq!(state["isPrivate"], false);
+
+        let hist: Value = serde_json::from_str(&core.handle_ipc(
+            tab,
+            "https://gunwale.internal/history/",
+            true,
+            r#"{"cmd":"getHistory","query":"","offset":0}"#,
+        ))
+        .unwrap();
+        assert_eq!(hist["type"], "history");
+        assert!(hist["entries"].is_array());
+        assert!(hist["more"].is_boolean());
+
+        let saved: Value = serde_json::from_str(&core.handle_ipc(
+            tab,
+            "https://gunwale.internal/passwords/",
+            true,
+            r#"{"cmd":"vaultSavePassword","entry":{"origin":"https://a.example","username":"alice","password":"pw","note":""}}"#,
+        ))
+        .unwrap();
+        assert_eq!(saved["type"], "vaultSaved");
+        assert_eq!(saved["kind"], "password");
+        assert_eq!(saved["ok"], true);
+        assert_eq!(saved["entry"]["username"], "alice");
+
+        let list: Value = serde_json::from_str(&core.handle_ipc(
+            tab,
+            "https://gunwale.internal/passwords/",
+            true,
+            r#"{"cmd":"vaultList"}"#,
+        ))
+        .unwrap();
+        assert_eq!(list["type"], "vaultData");
+        assert_eq!(list["ok"], true);
+        assert!(list["passwords"].is_array());
+        assert_eq!(list["passwords"][0]["username"], "alice");
+
+        let unknown: Value = serde_json::from_str(&core.handle_ipc(
+            tab,
+            "https://gunwale.internal/settings/",
+            true,
+            r#"{"cmd":"openDownloadsFolder"}"#,
+        ))
+        .unwrap();
+        assert_eq!(unknown["ok"], false);
+    }
+
+    #[test]
+    fn https_warning_rejects_javascript_scheme_xss() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = test_core(dir.path());
+        let tab = core.new_tab(Some("https://example.com"), false);
+        let res: Value = serde_json::from_str(&core.handle_ipc(
+            tab,
+            "https://gunwale.internal/https-warning/",
+            true,
+            r#"{"cmd":"httpsWarningAction","action":"continueOnce","url":"javascript:alert(1)"}"#,
+        ))
+        .unwrap();
+        assert_eq!(res["ok"], false);
+        assert_ne!(res["action"], "load");
+    }
+
+    #[test]
+    fn private_tab_cannot_mutate_config_or_leak_http_allowlist() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = test_core(dir.path());
+        core.set_https_only_for_test(true);
+        let p = core.new_tab(Some("https://example.com"), true);
+        let n = core.new_tab(Some("https://example.com"), false);
+
+        let deny_cfg: Value = serde_json::from_str(&core.handle_ipc(
+            p,
+            "https://gunwale.internal/settings/",
+            true,
+            r#"{"cmd":"completeOnboarding"}"#,
+        ))
+        .unwrap();
+        assert_eq!(deny_cfg["ok"], false);
+
+        let _ = core.handle_ipc(
+            p,
+            "https://gunwale.internal/https-warning/",
+            true,
+            r#"{"cmd":"httpsWarningAction","action":"continueOnce","url":"http://plain.example/"}"#,
+        );
+        // Normal tab must still upgrade/redirect plain HTTP to HTTPS.
+        let d_normal = core.check_request(
+            n,
+            true,
+            "GET",
+            "http://plain.example/",
+            "http://plain.example/",
+            "document",
+            "text/html",
+        );
+        assert_eq!(d_normal.action, RequestAction::Redirect);
+    }
+
+    #[test]
+    fn internal_origin_check_requires_delimiter() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = test_core(dir.path());
+        let tab = core.new_tab(Some("https://gunwale.internal.evil.com/"), false);
+        let d = core.check_request(
+            tab,
+            true,
+            "GET",
+            "https://gunwale.internal.evil.com/?utm_source=track&ok=1",
+            "https://gunwale.internal.evil.com/",
+            "document",
+            "text/html",
+        );
+        // Must NOT be treated as internal origin; tracking param must still be stripped.
+        assert_eq!(d.action, RequestAction::Redirect);
+        assert_eq!(d.redirect_url.as_deref(), Some("https://gunwale.internal.evil.com/?ok=1"));
+        assert_eq!(
+            protocol::display_url_of("https://gunwale.internal.evil.com/foo"),
+            "https://gunwale.internal.evil.com/foo"
+        );
     }
 }

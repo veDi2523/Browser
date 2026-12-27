@@ -763,7 +763,8 @@
     "engines": {
       "windows": "Microsoft Edge WebView2",
       "linux": "WebKitGTK",
-      "macos": "WebKit"
+      "macos": "WebKit",
+      "android": "Android System WebView"
     },
     "license": "{app} is free, open-source software under the MIT License.",
     "repository": "Source code",

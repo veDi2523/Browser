@@ -196,9 +196,8 @@ fn dispatch_action(core: &mut BrowserCore, action: &str, p: &Value) -> String {
             serde_json::to_string(&plan).unwrap_or_else(|_| "{}".to_string())
         }
         "evaluateSleep" => {
-            let now_ms = p.get("nowMs").and_then(Value::as_i64).unwrap_or(0);
             let low_memory = p.get("lowMemory").and_then(Value::as_bool).unwrap_or(false);
-            let plan = core.evaluate_sleep(now_ms, low_memory);
+            let plan = core.evaluate_sleep_now(low_memory);
             serde_json::to_string(&plan).unwrap_or_else(|_| "{}".to_string())
         }
         "pageScripts" => {

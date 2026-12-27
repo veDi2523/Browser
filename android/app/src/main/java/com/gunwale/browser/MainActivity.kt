@@ -18,7 +18,6 @@ import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
-import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupMenu
@@ -191,7 +190,7 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 val wv = tabManager.getAwake(activeTabId)
-                if (wv != null && wv.visibility == View.VISIBLE && wv.canGoBack()) {
+                if (wv != null && wv.parent != null && wv.visibility == View.VISIBLE && wv.canGoBack()) {
                     wv.goBack()
                     return
                 }
@@ -247,6 +246,13 @@ class MainActivity : AppCompatActivity() {
             newTabView.applyState(NativeBridge.call("newTabState"), activeIsPrivate)
             contentFrame.addView(newTabView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             chromeBar.setProgress(0)
+        } else if (displayUrl.startsWith("gunwale://passwords")) {
+            authenticateForPasswords {
+                val wv = tabManager.getOrCreate(tabId, activeIsPrivate, loadUrl)
+                (wv.parent as? FrameLayout)?.removeView(wv)
+                contentFrame.removeAllViews()
+                contentFrame.addView(wv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            }
         } else {
             val wv = tabManager.getOrCreate(tabId, activeIsPrivate, loadUrl)
             (wv.parent as? FrameLayout)?.removeView(wv)
@@ -266,13 +272,17 @@ class MainActivity : AppCompatActivity() {
             "load" -> {
                 val url = res.optString("url")
                 val display = res.optString("displayUrl", url)
+                if (display.startsWith("gunwale://passwords") || url.startsWith("${InternalIpcBridge.INTERNAL_ORIGIN}/passwords")) {
+                    openInternalPage("passwords")
+                    return
+                }
                 activeDisplayUrl = display
                 val wv = tabManager.getOrCreate(activeTabId, activeIsPrivate, null)
                 (wv.parent as? FrameLayout)?.removeView(wv)
                 contentFrame.removeAllViews()
                 contentFrame.addView(wv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
                 val headersObj = res.optJSONObject("extraHeaders")
-                if (headersObj != null && headersObj.length() > 0 && url.startsWith("http")) {
+                if (headersObj != null && headersObj.length() > 0 && (url.startsWith("https://") || url.startsWith("http://"))) {
                     val headers = mutableMapOf<String, String>()
                     headersObj.keys().forEach { k -> headers[k] = headersObj.optString(k) }
                     wv.loadUrl(url, headers)
@@ -301,6 +311,7 @@ class MainActivity : AppCompatActivity() {
         val url = "${InternalIpcBridge.INTERNAL_ORIGIN}/$page/"
         activeDisplayUrl = "gunwale://$page"
         val wv = tabManager.getOrCreate(activeTabId, activeIsPrivate, null)
+        (wv.parent as? FrameLayout)?.removeView(wv)
         contentFrame.removeAllViews()
         contentFrame.addView(wv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         wv.loadUrl(url)
@@ -313,8 +324,6 @@ class MainActivity : AppCompatActivity() {
             onSuccess()
             return
         }
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
         val prompt = BiometricPrompt(
             this,
             ContextCompat.getMainExecutor(this),
@@ -327,19 +336,28 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         )
-        val info = BiometricPrompt.PromptInfo.Builder()
+        val builder = BiometricPrompt.PromptInfo.Builder()
             .setTitle("Unlock Saved Passwords")
             .setSubtitle("Verify your identity to view or export saved credentials.")
-            .setAllowedAuthenticators(authenticators)
-            .build()
-        prompt.authenticate(info)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            builder.setDeviceCredentialAllowed(true)
+        }
+        prompt.authenticate(builder.build())
     }
 
     private fun handleIpcAction(res: JSONObject) {
         when (res.optString("action")) {
             "load" -> {
                 val url = res.optString("url")
-                if (url.isNotEmpty()) tabManager.getAwake(activeTabId)?.loadUrl(url)
+                if (url.startsWith("https://") || url.startsWith("http://")) {
+                    tabManager.getAwake(activeTabId)?.loadUrl(url)
+                }
             }
             "reload" -> tabManager.getAwake(activeTabId)?.reload()
             "back" -> tabManager.getAwake(activeTabId)?.goBack()
@@ -443,7 +461,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showOverflowMenu() {
-        val anchor = View(this)
         val popup = PopupMenu(this, chromeBar, Gravity.END)
         val items = listOf(
             "New tab", "New private tab", "Bookmark page",
@@ -482,7 +499,6 @@ class MainActivity : AppCompatActivity() {
             }
             true
         }
-        anchor.visibility = View.GONE
         popup.show()
     }
 
@@ -497,7 +513,7 @@ class MainActivity : AppCompatActivity() {
         val fileName = URLUtil.guessFileName(url, contentDisposition, mime)
         val cookie = if (isPrivate && tabManager.supportsPrivateMode()) {
             runCatching {
-                ProfileStore.getInstance().getProfile("gunwale_ephemeral_private")?.cookieManager?.getCookie(url)
+                ProfileStore.getInstance().getProfile(TabWebViewManager.PRIVATE_PROFILE_NAME)?.cookieManager?.getCookie(url)
             }.getOrNull()
         } else {
             CookieManager.getInstance().getCookie(url)

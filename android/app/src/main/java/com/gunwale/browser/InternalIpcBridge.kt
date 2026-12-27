@@ -16,6 +16,14 @@ object InternalIpcBridge {
     const val INTERNAL_ORIGIN = "https://gunwale.internal"
     private const val JS_OBJ_NAME = "__gunwaleIpc"
 
+    /** True only when `url` is strictly on `https://gunwale.internal` (with delimiter). */
+    fun isInternalOriginUrl(url: String): Boolean {
+        if (!url.startsWith(INTERNAL_ORIGIN)) return false
+        if (url.length == INTERNAL_ORIGIN.length) return true
+        val next = url[INTERNAL_ORIGIN.length]
+        return next == '/' || next == '?' || next == '#'
+    }
+
     fun supportsScopedListener(): Boolean =
         WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
 
@@ -43,12 +51,9 @@ object InternalIpcBridge {
                 put("body", raw)
             }
             val response = NativeBridge.call("ipc", payload)
-            // Deliver navigation/UI side effects (e.g. HTTPS warning proceed, back, reload) to Activity.
             onAction(response)
-            // Also reply to the page so internal pages receive state/config/vault/stats responses.
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_CALLBACK_ON_MESSAGE)) {
-                runCatching { replyProxy.postMessage(response.toString()) }
-            }
+            // Always send the reply back to `window.__gunwaleIpc` -> `window.mbReceive(msg)`.
+            runCatching { replyProxy.postMessage(response.toString()) }
         }
         return true
     }

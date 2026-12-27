@@ -13,10 +13,12 @@ import java.io.ByteArrayInputStream
 
 /**
  * Intercepts requests through Gunwale's Rust core:
- * - Serves `https://gunwale.internal/` directly from embedded minified assets with CSP.
- * - Routes HTTP/HTTPS requests through `NativeBridge.checkRequest` for tracking-param
- *   stripping, HTTPS-Only upgrades / POST interstitial, and `adblock::RuleEngine` blocking.
- * - Handles external intents (`tel:`, `mailto:`, `geo:`, `intent:`) safely.
+ * - Serves `https://gunwale.internal/` directly from embedded minified assets with CSP,
+ *   `Cache-Control`, and `X-Frame-Options` preserved.
+ * - Reads `@Volatile currentMainFrameUrl` inside `shouldInterceptRequest` (never
+ *   calling `view?.url` off the main thread).
+ * - Blocks untrusted external webpages/subframes from navigating to `gunwale://` or
+ *   `https://gunwale.internal`.
  */
 class GunwaleWebViewClient(
     private val tabId: Long,
@@ -26,6 +28,9 @@ class GunwaleWebViewClient(
     private val onExternalRedirect: (String) -> Unit
 ) : WebViewClient() {
 
+    @Volatile
+    var currentMainFrameUrl: String = ""
+
     override fun shouldInterceptRequest(
         view: WebView?,
         request: WebResourceRequest?
@@ -33,8 +38,8 @@ class GunwaleWebViewClient(
         val req = request ?: return null
         val url = req.url?.toString() ?: return null
 
-        // 1. Serve Gunwale internal virtual origin directly from Rust core.
-        if (url.startsWith(InternalIpcBridge.INTERNAL_ORIGIN)) {
+        // 1. Serve Gunwale internal virtual origin strictly (exact delimiter match).
+        if (InternalIpcBridge.isInternalOriginUrl(url)) {
             val res = NativeBridge.serveInternal(url) ?: return WebResourceResponse(
                 "text/plain",
                 "utf-8",
@@ -52,14 +57,16 @@ class GunwaleWebViewClient(
                 "utf-8"
             }
             val csp = (res[2] as? String).orEmpty()
-            val body = (res[3] as? ByteArray) ?: ByteArray(0)
+            val cacheControl = (res[3] as? String).orEmpty()
+            val xFrameOptions = (res[4] as? String).orEmpty()
+            val body = (res[5] as? ByteArray) ?: ByteArray(0)
             val headers = mutableMapOf(
                 "X-Content-Type-Options" to "nosniff",
                 "Referrer-Policy" to "no-referrer"
             )
-            if (csp.isNotEmpty()) {
-                headers["Content-Security-Policy"] = csp
-            }
+            if (csp.isNotEmpty()) headers["Content-Security-Policy"] = csp
+            if (cacheControl.isNotEmpty()) headers["Cache-Control"] = cacheControl
+            if (xFrameOptions.isNotEmpty()) headers["X-Frame-Options"] = xFrameOptions
             return WebResourceResponse(
                 mime,
                 charset,
@@ -70,7 +77,7 @@ class GunwaleWebViewClient(
             )
         }
 
-        // 2. Run Rust adblock / privacy check on HTTP(S) subresources & POST HTTPS-Only.
+        // 2. Run Rust adblock / privacy check on HTTP(S) subresources & main-frame redirects/POSTs.
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             return null
         }
@@ -78,7 +85,7 @@ class GunwaleWebViewClient(
         val dest = headers["Sec-Fetch-Dest"] ?: headers["sec-fetch-dest"] ?: ""
         val accept = headers["Accept"] ?: headers["accept"] ?: ""
         val method = req.method ?: "GET"
-        val firstParty = view?.url ?: url
+        val firstParty = currentMainFrameUrl.ifEmpty { url }
 
         val decision = NativeBridge.checkRequest(
             tabId = tabId,
@@ -98,6 +105,25 @@ class GunwaleWebViewClient(
                 mapOf("Cache-Control" to "no-store"),
                 ByteArrayInputStream(ByteArray(0))
             )
+            "redirect" -> {
+                if (req.isForMainFrame) {
+                    val target = decision.optString("redirectUrl")
+                    if (target.isNotEmpty() && target != url &&
+                        (target.startsWith("https://") || target.startsWith("http://"))
+                    ) {
+                        onExternalRedirect(target)
+                        return WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            204,
+                            "Redirected",
+                            mapOf("Cache-Control" to "no-store"),
+                            ByteArrayInputStream(ByteArray(0))
+                        )
+                    }
+                }
+                null
+            }
             "httpsWarning" -> {
                 val warnUrl = decision.optString("redirectUrl")
                 if (warnUrl.isNotEmpty()) onExternalRedirect(warnUrl)
@@ -122,15 +148,27 @@ class GunwaleWebViewClient(
         val uri = req.url ?: return false
         val url = uri.toString()
         val scheme = uri.scheme?.lowercase() ?: ""
-
-        // Note: addWebMessageListener automatically scopes privileged IPC to https://gunwale.internal.
         val currentUrl = view?.url.orEmpty()
 
-        if (scheme == "gunwale") {
-            val host = uri.host ?: "settings"
-            val query = uri.encodedQuery?.let { "?$it" }.orEmpty()
-            view?.loadUrl("${InternalIpcBridge.INTERNAL_ORIGIN}/$host/$query")
-            return true
+        // Never let untrusted external webpages or subframes navigate into privileged internal pages.
+        if (scheme == "gunwale" || InternalIpcBridge.isInternalOriginUrl(url)) {
+            if (!req.isForMainFrame || !InternalIpcBridge.isInternalOriginUrl(currentUrl)) {
+                return true
+            }
+            if (scheme == "gunwale") {
+                val host = uri.host ?: "settings"
+                if (host.equals("passwords", ignoreCase = true)) {
+                    // Must go through Activity auth gate.
+                    return true
+                }
+                val query = uri.encodedQuery?.let { "?$it" }.orEmpty()
+                val target = "${InternalIpcBridge.INTERNAL_ORIGIN}/$host/$query"
+                currentMainFrameUrl = target
+                view?.loadUrl(target)
+                return true
+            }
+            currentMainFrameUrl = url
+            return false
         }
 
         if (scheme != "http" && scheme != "https" && scheme != "about" && scheme != "data" && scheme != "blob") {
@@ -146,6 +184,7 @@ class GunwaleWebViewClient(
         }
 
         if (req.isForMainFrame && (scheme == "http" || scheme == "https")) {
+            currentMainFrameUrl = url
             val decision = NativeBridge.checkRequest(
                 tabId = tabId,
                 isMainFrame = true,
@@ -159,6 +198,7 @@ class GunwaleWebViewClient(
                 "redirect", "httpsWarning" -> {
                     val target = decision.optString("redirectUrl")
                     if (target.isNotEmpty() && target != url) {
+                        currentMainFrameUrl = target
                         view?.loadUrl(target)
                         return true
                     }
@@ -169,11 +209,15 @@ class GunwaleWebViewClient(
     }
 
     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-        if (!url.isNullOrEmpty()) onPageStartedCb(url)
+        if (!url.isNullOrEmpty()) {
+            currentMainFrameUrl = url
+            onPageStartedCb(url)
+        }
     }
 
     override fun onPageFinished(view: WebView?, url: String?) {
         if (view != null && !url.isNullOrEmpty()) {
+            currentMainFrameUrl = url
             onPageFinishedCb(view, url)
         }
     }
@@ -186,7 +230,9 @@ class GunwaleWebViewClient(
         if (request?.isForMainFrame == true && error != null && view != null) {
             val failedUrl = Uri.encode(request.url?.toString().orEmpty())
             val code = Uri.encode(error.description?.toString() ?: "ERR_FAILED")
-            view.loadUrl("${InternalIpcBridge.INTERNAL_ORIGIN}/error/?url=$failedUrl&code=$code")
+            val errPage = "${InternalIpcBridge.INTERNAL_ORIGIN}/error/?url=$failedUrl&code=$code"
+            currentMainFrameUrl = errPage
+            view.loadUrl(errPage)
         }
     }
 }

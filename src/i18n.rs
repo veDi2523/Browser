@@ -120,15 +120,15 @@ pub fn meta_json(lang: &str) -> Value {
         "fromStore": branding::FROM_STORE,
         // Engine URLs of internal pages, for links between them.
         "pages": {
-            "newtab": InternalPage::NewTab.load_url(),
-            "settings": InternalPage::Settings.load_url(),
-            "history": InternalPage::History.load_url(),
-            "bookmarks": InternalPage::Bookmarks.load_url(),
-            "downloads": InternalPage::Downloads.load_url(),
-            "about": InternalPage::About.load_url(),
-            "error": InternalPage::Error.load_url(),
-            "stats": InternalPage::Stats.load_url(),
-            "passwords": InternalPage::Passwords.load_url(),
+            "newtab": format!("{}/newtab/", crate::protocol::INTERNAL_ORIGIN),
+            "settings": format!("{}/settings/", crate::protocol::INTERNAL_ORIGIN),
+            "history": format!("{}/history/", crate::protocol::INTERNAL_ORIGIN),
+            "bookmarks": format!("{}/bookmarks/", crate::protocol::INTERNAL_ORIGIN),
+            "downloads": format!("{}/downloads/", crate::protocol::INTERNAL_ORIGIN),
+            "about": format!("{}/about/", crate::protocol::INTERNAL_ORIGIN),
+            "error": format!("{}/error/", crate::protocol::INTERNAL_ORIGIN),
+            "stats": format!("{}/stats/", crate::protocol::INTERNAL_ORIGIN),
+            "passwords": format!("{}/passwords/", crate::protocol::INTERNAL_ORIGIN),
         },
     })
 }

@@ -546,7 +546,9 @@
     var lower = url.toLowerCase();
     if (lower.indexOf(META.scheme + "://") === 0) return true;
     var web = /^https?:\/\/([^\/?#]*)/.exec(lower);
-    return !!web && web[1].indexOf(META.scheme + ".") === 0 &&
+    if (!web) return false;
+    if (web[1] === META.scheme + ".internal") return true;
+    return web[1].indexOf(META.scheme + ".") === 0 &&
       (META.hosts || []).indexOf(web[1].slice(META.scheme.length + 1)) !== -1;
   }
 

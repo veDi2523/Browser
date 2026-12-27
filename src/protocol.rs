@@ -517,12 +517,22 @@ pub fn load_url_of(display_url: &str) -> Option<String> {
     Some(format!("{INTERNAL_ORIGIN}/{host}{tail}"))
 }
 
+/// True only when `url` is strictly on the `https://gunwale.internal` origin
+/// (followed by EOF, `/`, `?`, or `#`), never `https://gunwale.internal.evil.com/`.
+pub fn is_internal_origin_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix(INTERNAL_ORIGIN) else {
+        return false;
+    };
+    rest.is_empty() || rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#')
+}
+
 /// Convert an Android load URL (`https://gunwale.internal/<page>/[?query]`) back to
 /// its user-visible `gunwale://<page>[?query]` URL. Leaves external URLs unchanged.
 pub fn display_url_of(load_url: &str) -> String {
-    let Some(rest) = load_url.strip_prefix(INTERNAL_ORIGIN) else {
+    if !is_internal_origin_url(load_url) {
         return load_url.to_string();
-    };
+    }
+    let rest = load_url.strip_prefix(INTERNAL_ORIGIN).unwrap_or("");
     let rest = rest.strip_prefix('/').unwrap_or(rest);
     if rest.is_empty() {
         return format!("{PROTOCOL_SCHEME}://newtab");
@@ -645,7 +655,7 @@ pub fn serve_path(url: &str, lang: &str) -> Option<InternalResponse> {
 
     // Root `/i18n.js` (serves full locale bundle for internal pages).
     if clean_path == "/i18n.js" {
-        return Some(mobile_ok(JS, i18n::script_for_page(lang, None).into_bytes(), false, false, false));
+        return Some(mobile_ok(JS, i18n::script(lang).into_bytes(), false, false, false));
     }
 
     // Root-relative page assets (e.g. `/settings.css`, `/settings.js`).
@@ -945,5 +955,11 @@ mod tests {
         assert_eq!(svg_res.status, 200);
         assert_eq!(svg_res.content_type, "image/svg+xml");
         assert!(String::from_utf8_lossy(&svg_res.body).contains("<svg"));
+
+        let full_i18n = serve_path("https://gunwale.internal/i18n.js", "en").expect("root i18n.js");
+        let js = String::from_utf8_lossy(&full_i18n.body);
+        assert!(js.contains("settings"), "root /i18n.js must include settings strings, not just notFound");
+        assert!(js.contains("history"), "root /i18n.js must include history strings");
+        assert!(js.contains("Android System WebView"), "root /i18n.js must include about.engines.android");
     }
 }

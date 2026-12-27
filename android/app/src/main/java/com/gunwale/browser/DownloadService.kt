@@ -19,22 +19,25 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Foreground service (`dataSync`) executing downloads off the UI thread.
  *
+ * - Disables auto-redirects and strips `Cookie` across host changes.
  * - Stages temporary downloads under `filesDir/downloads_tmp` (never `cacheDir`).
- * - Publishes completed files to `MediaStore.Downloads` (API 29+) or public
- *   `Downloads` (API 26–28) and removes the staged copy immediately.
+ * - Publishes completed files to `MediaStore.Downloads` (API 29+) and removes
+ *   orphaned `IS_PENDING` rows on failure.
  * - Omits SQLite `downloads` / stats writes when `isPrivate == true`.
- * - Handles API 35 `onTimeout` cleanly by stopping the service gracefully.
+ * - Interrupts worker threads and disconnects active sockets on API 35 `onTimeout`.
  */
 class DownloadService : Service() {
     companion object {
         private const val CHANNEL_ID = "gunwale_downloads"
         private const val NOTIF_ID_BASE = 2000
+        private const val MAX_REDIRECTS = 10
         private const val EXTRA_URL = "url"
         private const val EXTRA_FILE_NAME = "fileName"
         private const val EXTRA_MIME = "mime"
@@ -80,6 +83,7 @@ class DownloadService : Service() {
 
     private val executor = Executors.newFixedThreadPool(2)
     private val activeCount = AtomicInteger(0)
+    private val activeConnections = ConcurrentHashMap.newKeySet<HttpURLConnection>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -117,13 +121,48 @@ class DownloadService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        activeConnections.forEach { runCatching { it.disconnect() } }
+        executor.shutdownNow()
         stopForeground(STOP_FOREGROUND_DETACH)
         stopSelf()
     }
 
     override fun onDestroy() {
+        activeConnections.forEach { runCatching { it.disconnect() } }
         executor.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun openFollowingRedirects(
+        startUrl: String,
+        userAgent: String,
+        initialCookie: String
+    ): HttpURLConnection {
+        val startHost = runCatching { URL(startUrl).host.lowercase() }.getOrDefault("")
+        var current = URL(startUrl)
+        repeat(MAX_REDIRECTS) {
+            val sendCookie = if (current.host.lowercase() == startHost) initialCookie else ""
+            val conn = (current.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                if (userAgent.isNotEmpty()) setRequestProperty("User-Agent", userAgent)
+                if (sendCookie.isNotEmpty()) setRequestProperty("Cookie", sendCookie)
+            }
+            activeConnections.add(conn)
+            conn.connect()
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val loc = conn.getHeaderField("Location")
+                activeConnections.remove(conn)
+                conn.disconnect()
+                if (loc.isNullOrBlank()) throw IllegalStateException("redirect without Location")
+                current = URL(current, loc)
+            } else {
+                return conn
+            }
+        }
+        throw IllegalStateException("too many redirects")
     }
 
     private fun runDownload(
@@ -155,21 +194,15 @@ class DownloadService : Service() {
         var total = -1L
         var ok = false
         var finalUri: String? = null
+        var conn: HttpURLConnection? = null
         try {
-            val conn = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                if (userAgent.isNotEmpty()) setRequestProperty("User-Agent", userAgent)
-                if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
-            }
-            conn.connect()
+            conn = openFollowingRedirects(rawUrl, userAgent, cookie)
             total = conn.contentLengthLong
             val buf = ByteArray(64 * 1024)
             var lastUpdate = 0L
             conn.inputStream.use { input ->
                 FileOutputStream(tempFile).use { output ->
-                    while (true) {
+                    while (!Thread.currentThread().isInterrupted) {
                         val n = input.read(buf)
                         if (n <= 0) break
                         output.write(buf, 0, n)
@@ -182,11 +215,17 @@ class DownloadService : Service() {
                     }
                 }
             }
-            finalUri = publishToDownloads(tempFile, fileName, mime)
-            ok = finalUri != null
+            if (!Thread.currentThread().isInterrupted) {
+                finalUri = publishToDownloads(tempFile, fileName, mime)
+                ok = finalUri != null
+            }
         } catch (_: Throwable) {
             ok = false
         } finally {
+            conn?.let {
+                activeConnections.remove(it)
+                runCatching { it.disconnect() }
+            }
             runCatching { tempFile.delete() }
         }
 
@@ -212,13 +251,18 @@ class DownloadService : Service() {
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
-            contentResolver.openOutputStream(uri)?.use { out ->
-                FileInputStream(src).use { inp -> inp.copyTo(out) }
-            } ?: return null
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            contentResolver.update(uri, values, null, null)
-            uri.toString()
+            try {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(src).use { inp -> inp.copyTo(out) }
+                } ?: throw IllegalStateException("could not open MediaStore stream")
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+                uri.toString()
+            } catch (_: Throwable) {
+                runCatching { contentResolver.delete(uri, null, null) }
+                null
+            }
         } else {
             @Suppress("DEPRECATION")
             val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
