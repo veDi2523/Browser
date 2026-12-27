@@ -7,6 +7,8 @@
 //! shell via JNI.
 
 pub mod adblock;
+#[cfg(target_os = "android")]
+pub mod android_jni;
 pub mod assets;
 pub mod autocomplete;
 pub mod autofill;
