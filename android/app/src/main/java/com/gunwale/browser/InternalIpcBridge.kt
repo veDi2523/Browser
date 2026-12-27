@@ -1,0 +1,55 @@
+package com.gunwale.browser
+
+import android.webkit.WebView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import org.json.JSONObject
+
+/**
+ * Origin-scoped IPC bridge for Gunwale internal pages (`https://gunwale.internal`).
+ *
+ * Uses `WebViewCompat.addWebMessageListener` (WebView 81+) restricted strictly to
+ * `https://gunwale.internal` AND `isMainFrame == true`. Never attaches a global
+ * `@JavascriptInterface` to external web pages.
+ */
+object InternalIpcBridge {
+    const val INTERNAL_ORIGIN = "https://gunwale.internal"
+    private const val JS_OBJ_NAME = "__gunwaleIpc"
+
+    fun supportsScopedListener(): Boolean =
+        WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+
+    fun attachIfSupported(
+        webView: WebView,
+        tabId: Long,
+        onAction: (JSONObject) -> Unit
+    ): Boolean {
+        if (!supportsScopedListener()) return false
+        WebViewCompat.addWebMessageListener(
+            webView,
+            JS_OBJ_NAME,
+            setOf(INTERNAL_ORIGIN)
+        ) { view, message, sourceOrigin, isMainFrame, replyProxy ->
+            val raw = message.data ?: return@addWebMessageListener
+            val originStr = sourceOrigin.toString()
+            if (!isMainFrame || originStr != INTERNAL_ORIGIN) {
+                return@addWebMessageListener
+            }
+            val actualUrl = view.url ?: ""
+            val payload = JSONObject().apply {
+                put("tabId", tabId)
+                put("actualUrl", actualUrl)
+                put("isMainFrame", isMainFrame)
+                put("body", raw)
+            }
+            val response = NativeBridge.call("ipc", payload)
+            // Deliver navigation/UI side effects (e.g. HTTPS warning proceed, back, reload) to Activity.
+            onAction(response)
+            // Also reply to the page so internal pages receive state/config/vault/stats responses.
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_CALLBACK_ON_MESSAGE)) {
+                runCatching { replyProxy.postMessage(response.toString()) }
+            }
+        }
+        return true
+    }
+}

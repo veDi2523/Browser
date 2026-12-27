@@ -1,0 +1,360 @@
+package com.gunwale.browser
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebSettings
+import android.webkit.WebView
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import org.json.JSONObject
+import java.security.SecureRandom
+
+/**
+ * Owns awake Android `WebView` instances and enforces Gunwale's Memory Saver:
+ * - Sleeping tabs are genuinely destroyed (`webView.destroy()`), keeping their
+ *   `saveState()` Bundle in a bounded in-memory LRU cache (NEVER on disk).
+ * - Uses a single cancellable foreground `Handler.postDelayed` matching Rust's
+ *   `SleepPlan.nextCheckMs` (cancelled immediately in `onStop()`).
+ * - Private tabs require `WebViewFeature.MULTI_PROFILE` (`ProfileStore`).
+ * - Hidden non-audio tabs call `onPause()`. `pauseTimers()` is called ONLY on
+ *   `onStop()` when no background audio tab is playing.
+ */
+class TabWebViewManager(
+    private val context: Context,
+    private val onStateChanged: () -> Unit,
+    private val onNavigationAction: (JSONObject) -> Unit,
+    private val onDownloadRequested: (tabId: Long, isPrivate: Boolean, url: String, userAgent: String, contentDisposition: String, mime: String) -> Unit,
+    private val onProgress: (tabId: Long, progress: Int) -> Unit,
+    private val onTitle: (tabId: Long, title: String) -> Unit,
+    private val onFileChooser: (android.webkit.ValueCallback<Array<android.net.Uri>>?, android.webkit.WebChromeClient.FileChooserParams?) -> Boolean,
+    private val onFullscreenToggle: (android.view.View?, android.webkit.WebChromeClient.CustomViewCallback?) -> Unit
+) {
+    companion object {
+        private const val PRIVATE_PROFILE_NAME = "gunwale_ephemeral_private"
+        private const val MAX_SAVED_STATES = 24
+        private const val AUDIO_BRIDGE_NAME = "__gwAudio"
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var sleepRunnable: Runnable? = null
+
+    private val webViews = mutableMapOf<Long, WebView>()
+    private val tabPrivate = mutableMapOf<Long, Boolean>()
+    private val tabAudio = mutableMapOf<Long, Boolean>()
+    private val tabTokens = mutableMapOf<Long, String>()
+
+    // Bounded in-memory LRU cache for sleeping tabs' WebView state (never persisted to disk).
+    private val savedStates = object : LinkedHashMap<Long, Bundle>(MAX_SAVED_STATES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Bundle>?): Boolean =
+            size > MAX_SAVED_STATES
+    }
+
+    private val rng = SecureRandom()
+    var darkTheme: Boolean = true
+    var activeTabId: Long = -1L
+        private set
+
+    fun supportsPrivateMode(): Boolean =
+        WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+
+    fun hasActiveAudio(): Boolean = tabAudio.values.any { it }
+
+    fun getAwake(tabId: Long): WebView? = webViews[tabId]
+
+    fun getOrCreate(tabId: Long, isPrivate: Boolean, initialUrl: String?): WebView {
+        webViews[tabId]?.let { return it }
+        val wv = createWebView(tabId, isPrivate)
+        webViews[tabId] = wv
+        tabPrivate[tabId] = isPrivate
+
+        val bundle = savedStates.remove(tabId)
+        if (bundle != null) {
+            wv.restoreState(bundle)
+        } else if (!initialUrl.isNullOrBlank() && initialUrl != "gunwale://newtab") {
+            wv.loadUrl(toLoadUrl(initialUrl))
+        }
+        return wv
+    }
+
+    fun isInternalUrl(url: String): Boolean =
+        url.startsWith(InternalIpcBridge.INTERNAL_ORIGIN) || url.startsWith("gunwale://")
+
+    private fun toLoadUrl(url: String): String {
+        if (url.startsWith("gunwale://")) {
+            val host = url.removePrefix("gunwale://").substringBefore('/').substringBefore('?')
+            val tail = url.removePrefix("gunwale://$host")
+            return "${InternalIpcBridge.INTERNAL_ORIGIN}/$host/$tail".replace("//?", "/?")
+        }
+        return url
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createWebView(tabId: Long, isPrivate: Boolean): WebView {
+        val wv = WebView(context)
+        if (isPrivate && supportsPrivateMode()) {
+            val profile = ProfileStore.getInstance().getOrCreateProfile(PRIVATE_PROFILE_NAME)
+            WebViewCompat.setProfile(wv, PRIVATE_PROFILE_NAME)
+            profile.cookieManager.setAcceptCookie(true)
+            profile.cookieManager.setAcceptThirdPartyCookies(wv, false)
+        } else {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(wv, false)
+        }
+
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = !isPrivate
+            @Suppress("DEPRECATION")
+            saveFormData = false
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            allowFileAccess = false
+            allowContentAccess = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            mediaPlaybackRequiresUserGesture = true
+        }
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(wv.settings, darkTheme)
+        }
+
+        // Scoped IPC strictly restricted to https://gunwale.internal main frame.
+        InternalIpcBridge.attachIfSupported(wv, tabId, onNavigationAction)
+
+        // Unprivileged random-token-checked audio state hook (never exposes browser IPC).
+        val token = ByteArray(16).also { rng.nextBytes(it) }.joinToString("") { "%02x".format(it) }
+        tabTokens[tabId] = token
+        wv.addJavascriptInterface(AudioStateHook(tabId, token), AUDIO_BRIDGE_NAME)
+
+        wv.webViewClient = GunwaleWebViewClient(
+            tabId = tabId,
+            isPrivate = isPrivate,
+            onPageStartedCb = { url ->
+                NativeBridge.call("onPageStarted", JSONObject().put("tabId", tabId).put("url", url))
+                onStateChanged()
+            },
+            onPageFinishedCb = { view, url ->
+                NativeBridge.call(
+                    "onPageFinished",
+                    JSONObject()
+                        .put("tabId", tabId)
+                        .put("url", url)
+                        .put("title", view.title ?: "")
+                )
+                injectPageScripts(view, tabId, url, token)
+                onStateChanged()
+                evaluateSleep(lowMemory = false)
+            },
+            onExternalRedirect = { targetUrl ->
+                wv.post { wv.loadUrl(targetUrl) }
+            }
+        )
+
+        wv.webChromeClient = GunwaleChromeClient(
+            tabId = tabId,
+            onProgress = { p -> onProgress(tabId, p) },
+            onTitle = { t -> onTitle(tabId, t) },
+            onFileChooser = onFileChooser,
+            onFullscreenToggle = onFullscreenToggle
+        )
+
+        wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            val cookie = if (isPrivate && supportsPrivateMode()) {
+                runCatching {
+                    ProfileStore.getInstance().getProfile(PRIVATE_PROFILE_NAME)?.cookieManager?.getCookie(url)
+                }.getOrNull()
+            } else {
+                CookieManager.getInstance().getCookie(url)
+            }
+            onDownloadRequested(tabId, isPrivate, url, userAgent, contentDisposition, mimeType)
+            if (cookie != null) {
+                // Cookie passed separately via DownloadService caller when confirmed.
+            }
+        }
+        return wv
+    }
+
+    private fun injectPageScripts(view: WebView, tabId: Long, url: String, token: String) {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return
+        val res = NativeBridge.call(
+            "pageScripts",
+            JSONObject().put("tabId", tabId).put("url", url)
+        )
+        val css = res.optString("css", "")
+        if (css.isNotEmpty()) {
+            val escaped = JSONObject.quote(css)
+            val cssJs = "(function(){var s=document.createElement('style');s.textContent=$escaped;(document.head||document.documentElement).appendChild(s);})();"
+            view.evaluateJavascript(cssJs, null)
+        }
+        val shieldJs = res.optString("js", "")
+        if (shieldJs.isNotEmpty()) {
+            view.evaluateJavascript(shieldJs, null)
+        }
+        // Best-effort <audio>/<video> listener exempting playing tabs from Memory Saver.
+        val audioJs = """
+            (function(){
+              if (window.__gwAudioInit) return;
+              window.__gwAudioInit = true;
+              var tok = '$token';
+              function report(){
+                try {
+                  var playing = false;
+                  var els = document.querySelectorAll('audio,video');
+                  for (var i=0;i<els.length;i++){
+                    if (!els[i].paused && !els[i].ended && !els[i].muted && els[i].volume > 0) { playing = true; break; }
+                  }
+                  if (window.$AUDIO_BRIDGE_NAME) window.$AUDIO_BRIDGE_NAME.setPlaying(tok, playing);
+                } catch(e){}
+              }
+              ['play','pause','ended','volumechange'].forEach(function(ev){
+                document.addEventListener(ev, report, true);
+              });
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(audioJs, null)
+    }
+
+    fun onTabActivated(tabId: Long) {
+        val prev = activeTabId
+        if (prev != tabId) {
+            webViews[prev]?.let { old ->
+                if (tabAudio[prev] != true) old.onPause()
+            }
+        }
+        activeTabId = tabId
+        webViews[tabId]?.onResume()
+        evaluateSleep(lowMemory = false)
+    }
+
+    fun sleepTab(tabId: Long) {
+        if (tabId == activeTabId) return
+        val wv = webViews.remove(tabId) ?: return
+        val isPrivate = tabPrivate[tabId] == true
+        // Save state in-memory only (LRU, never written to disk).
+        if (!isPrivate) {
+            val bundle = Bundle()
+            runCatching { wv.saveState(bundle) }
+            savedStates[tabId] = bundle
+        }
+        wv.stopLoading()
+        wv.onPause()
+        wv.loadUrl("about:blank")
+        wv.clearHistory()
+        wv.removeAllViews()
+        wv.destroy()
+        tabTokens.remove(tabId)
+        tabAudio.remove(tabId)
+    }
+
+    fun closeTab(tabId: Long) {
+        savedStates.remove(tabId)
+        tabPrivate.remove(tabId)
+        tabAudio.remove(tabId)
+        tabTokens.remove(tabId)
+        webViews.remove(tabId)?.let { wv ->
+            wv.stopLoading()
+            wv.removeAllViews()
+            wv.destroy()
+        }
+    }
+
+    fun destroyPrivateProfile() {
+        val privateIds = tabPrivate.filterValues { it }.keys.toList()
+        privateIds.forEach { closeTab(it) }
+        if (supportsPrivateMode()) {
+            runCatching {
+                ProfileStore.getInstance().deleteProfile(PRIVATE_PROFILE_NAME)
+            }
+        }
+    }
+
+    fun evaluateSleep(lowMemory: Boolean) {
+        val plan = NativeBridge.call(
+            "evaluateSleep",
+            JSONObject()
+                .put("nowMs", SystemClock.elapsedRealtime())
+                .put("lowMemory", lowMemory)
+        )
+        val ids = plan.optJSONArray("sleepTabIds")
+        if (ids != null) {
+            for (i in 0 until ids.length()) {
+                sleepTab(ids.optLong(i))
+            }
+        }
+        scheduleNextSleep(if (plan.isNull("nextCheckMs")) null else plan.optLong("nextCheckMs"))
+    }
+
+    private fun scheduleNextSleep(delayMs: Long?) {
+        cancelSleepTimer()
+        if (delayMs == null || delayMs <= 0L) return
+        val r = Runnable { evaluateSleep(lowMemory = false) }
+        sleepRunnable = r
+        handler.postDelayed(r, delayMs)
+    }
+
+    fun cancelSleepTimer() {
+        sleepRunnable?.let { handler.removeCallbacks(it) }
+        sleepRunnable = null
+    }
+
+    fun onActivityStop() {
+        cancelSleepTimer()
+        webViews.values.forEach { it.onPause() }
+        if (!hasActiveAudio()) {
+            webViews[activeTabId]?.pauseTimers()
+        }
+    }
+
+    fun onActivityStart() {
+        webViews[activeTabId]?.resumeTimers()
+        webViews[activeTabId]?.onResume()
+        evaluateSleep(lowMemory = false)
+    }
+
+    fun destroyAll() {
+        cancelSleepTimer()
+        val ids = webViews.keys.toList()
+        ids.forEach { closeTab(it) }
+        savedStates.clear()
+    }
+
+    private inner class AudioStateHook(
+        private val tabId: Long,
+        private val expectedToken: String
+    ) {
+        @JavascriptInterface
+        fun setPlaying(token: String, playing: Boolean) {
+            if (token != expectedToken) return
+            handler.post {
+                val prev = tabAudio[tabId] == true
+                if (prev != playing) {
+                    tabAudio[tabId] = playing
+                    val plan = NativeBridge.call(
+                        "onAudioChanged",
+                        JSONObject().put("tabId", tabId).put("playing", playing)
+                    )
+                    val ids = plan.optJSONArray("sleepTabIds")
+                    if (ids != null) {
+                        for (i in 0 until ids.length()) {
+                            sleepTab(ids.optLong(i))
+                        }
+                    }
+                    scheduleNextSleep(if (plan.isNull("nextCheckMs")) null else plan.optLong("nextCheckMs"))
+                }
+            }
+        }
+    }
+}
