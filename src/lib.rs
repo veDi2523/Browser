@@ -12,6 +12,7 @@ pub mod autocomplete;
 pub mod autofill;
 pub mod branding;
 pub mod config;
+pub mod core;
 pub mod dialogs;
 pub mod downloader;
 pub mod downloads;
