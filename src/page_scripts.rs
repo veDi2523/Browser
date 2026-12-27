@@ -1,0 +1,332 @@
+//! Small scripts Rust runs inside website tabs on demand (never preloaded):
+//! find in page, the pre-sleep probe (scroll position + playing media),
+//! scroll restoration after a sleeping tab wakes up and the blocked-resource
+//! scan used to count blocked ads where the engine doesn't report them.
+//!
+//! They run only when the user asks for them (Ctrl+F) or when a tab is about
+//! to sleep / has just woken, and results come back through the engine's
+//! script callback, not through the page's IPC channel, so websites gain no
+//! new way to talk to the browser.
+
+use serde::Deserialize;
+
+use crate::adblock::ResourceType;
+
+/// Escape a string as a JavaScript string literal.
+pub fn js_string(text: &str) -> String {
+    // JSON string literals are valid JavaScript; `</script>`-style sequences
+    // do not matter because this is never placed inside HTML.
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
+}
+
+/// Find in page. `step`: 0 = new search (first match), 1 = next, -1 = previous.
+/// Returns `{"total": n, "current": i}` (1-based; 0 when nothing matches).
+pub fn find(text: &str, step: i8) -> String {
+    format!("({FIND_BODY})({}, {step})", js_string(text))
+}
+
+/// Remove find highlights.
+pub const FIND_CLEAR: &str = "(function(){var s=window.__mbFindState;if(s&&s.clear)s.clear();return 0;})()";
+
+const FIND_BODY: &str = r#"function (query, step) {
+  "use strict";
+  var MAX = 1000;
+  var S = window.__mbFindState;
+  if (!S) {
+    S = window.__mbFindState = { q: "", ranges: [], i: -1, sheet: null };
+    S.clear = function () {
+      if (window.CSS && CSS.highlights) {
+        // Empty the highlights before removing them: WebKit repaints the
+        // ranges when a highlight changes, not always when it is deleted.
+        ["mb-find", "mb-find-current"].forEach(function (name) {
+          var h = CSS.highlights.get(name);
+          if (h) h.clear();
+          CSS.highlights.delete(name);
+        });
+      }
+      S.ranges = [];
+      S.i = -1;
+      S.q = "";
+    };
+  }
+  var hasHighlights = !!(window.CSS && CSS.highlights && window.Highlight);
+  if (hasHighlights && !S.sheet && "adoptedStyleSheets" in document) {
+    try {
+      S.sheet = new CSSStyleSheet();
+      S.sheet.replaceSync("::highlight(mb-find){background-color:rgba(255,213,79,.55);color:inherit}" +
+        "::highlight(mb-find-current){background-color:#ff9632;color:#111}");
+      document.adoptedStyleSheets = document.adoptedStyleSheets.concat([S.sheet]);
+    } catch (e) { S.sheet = null; }
+  }
+  function collect(q) {
+    var needle = q.toLowerCase();
+    var nodes = [], text = "";
+    var skip = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, TEXTAREA: 1, SELECT: 1 };
+    var walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (n) {
+        var p = n.parentElement;
+        if (!p || skip[p.tagName]) return NodeFilter.FILTER_REJECT;
+        if (p.checkVisibility && !p.checkVisibility()) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    var n;
+    while ((n = walker.nextNode())) {
+      nodes.push({ node: n, start: text.length });
+      text += n.data;
+      if (text.length > 4000000) break;
+    }
+    var hay = text.toLowerCase();
+    var out = [];
+    var from = 0, at;
+    var ni = 0;
+    while (out.length < MAX && (at = hay.indexOf(needle, from)) !== -1) {
+      var end = at + needle.length;
+      while (ni + 1 < nodes.length && nodes[ni + 1].start <= at) ni++;
+      var nj = ni;
+      while (nj + 1 < nodes.length && nodes[nj + 1].start < end) nj++;
+      var r = document.createRange();
+      r.setStart(nodes[ni].node, at - nodes[ni].start);
+      r.setEnd(nodes[nj].node, end - nodes[nj].start);
+      out.push(r);
+      from = end;
+    }
+    return out;
+  }
+  if (query !== S.q || step === 0) {
+    S.clear();
+    S.q = query;
+    if (query) S.ranges = collect(query);
+    S.i = S.ranges.length ? 0 : -1;
+    if (S.ranges.length && step === 0) {
+      // Start from the first match below the current scroll position.
+      var top = window.innerHeight * 0.1;
+      for (var k = 0; k < S.ranges.length; k++) {
+        if (S.ranges[k].getBoundingClientRect().bottom >= top) { S.i = k; break; }
+      }
+    }
+  } else if (S.ranges.length) {
+    S.i = (S.i + (step > 0 ? 1 : -1) + S.ranges.length) % S.ranges.length;
+  }
+  var cur = S.i >= 0 ? S.ranges[S.i] : null;
+  if (hasHighlights) {
+    if (S.ranges.length) {
+      CSS.highlights.set("mb-find", new Highlight(...S.ranges));
+      if (cur) CSS.highlights.set("mb-find-current", new Highlight(cur));
+    }
+  } else if (cur) {
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(cur);
+  }
+  if (cur) {
+    var rect = cur.getBoundingClientRect();
+    if (rect.top < 60 || rect.bottom > window.innerHeight - 40 || rect.left < 0 || rect.right > window.innerWidth) {
+      window.scrollBy({ top: rect.top - window.innerHeight / 2, left: rect.left < 0 || rect.right > window.innerWidth ? rect.left - window.innerWidth / 2 : 0 });
+    }
+  }
+  return { total: S.ranges.length, current: S.i + 1 };
+}"#;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct FindResult {
+    pub total: u32,
+    pub current: u32,
+}
+
+pub fn parse_find(json: &str) -> Option<FindResult> {
+    serde_json::from_str(json).ok()
+}
+
+/// Run just before a tab sleeps: scroll position and whether any media
+/// element is audibly playing (fallback for engines without audio events).
+pub const SLEEP_PROBE: &str = "(function(){var p=false;try{var m=document.querySelectorAll('video,audio');\
+for(var i=0;i<m.length;i++){var e=m[i];if(!e.paused&&!e.ended&&!e.muted&&e.volume>0&&e.readyState>2){p=true;break;}}}catch(_){}\
+return [window.scrollX||0,window.scrollY||0,p];})()";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SleepProbe {
+    pub scroll: (f64, f64),
+    pub playing_media: bool,
+}
+
+/// Asks a page, before an automatic update, for what a restart would take from the person: text in a
+/// form, or perhaps in a frame, which can't be looked into. Answers 0 when there is nothing.
+///
+/// `touched`: the person used the page, or may have. Sites fill fields by themselves too. The engines
+/// count every script of ours as a gesture, so `navigator.userActivation` knows nothing about this.
+/// A site can only delay its own visitor's update.
+pub fn unsaved_probe(touched: bool) -> String {
+    format!(
+        "(function(){{try{{var d=document,a=d.activeElement;\
+if(a&&/^(I?FRAME|EMBED|OBJECT)$/.test(a.tagName))return 1;\
+if(!{touched})return 0;if(a&&a.isContentEditable)return 1;\
+var q=d.querySelectorAll('input,textarea');for(var i=0;i<q.length&&i<2000;i++){{var e=q[i];\
+if(/^(hidden|button|submit|reset|image)$/.test(e.type))continue;\
+if(e.type==='checkbox'||e.type==='radio'?e.checked!==e.defaultChecked:e.value!==e.defaultValue)return 1;}}\
+return 0;}}catch(_){{return 1;}}}})()"
+    )
+}
+
+/// Read the answer of [`unsaved_probe`]. Anything unclear counts as something unsaved.
+pub fn has_unsaved(json: &str) -> bool {
+    json.trim() != "0"
+}
+
+/// Hides the ads that the site's cosmetic rules name and answers how many
+/// elements they matched. A page that refuses our style sheet has nothing
+/// hidden, so it answers 0.
+pub fn cosmetic_hide(css: &str) -> String {
+    format!("({COSMETIC_BODY})({})", js_string(css))
+}
+
+const COSMETIC_BODY: &str = "function(css){try{var s=document.getElementById('mb-cosmetic');\
+if(!s){s=document.createElement('style');s.id='mb-cosmetic';(document.head||document.documentElement).appendChild(s);}\
+s.textContent=css;var r=s.sheet?s.sheet.cssRules:[],q=[];for(var i=0;i<r.length;i++)q.push(r[i].selectorText);\
+return q.length?document.querySelectorAll(q.join()).length:0;}catch(_){return 0;}}";
+
+/// Parse [`cosmetic_hide`]'s answer. The page can only affect its own counter,
+/// so an absurd number is capped instead of trusted.
+pub fn parse_cosmetic_hidden(json: &str) -> u32 {
+    serde_json::from_str::<f64>(json).map_or(0, |n| n.clamp(0.0, 9_999.0) as u32)
+}
+
+/// Lists the resources the page references (scripts, images, frames, styles,
+/// media) as `[url, kind]` pairs. Used where the engine blocks requests
+/// natively without reporting them, to count what was blocked on the page.
+/// The page can't gain anything by lying: the answer only feeds the
+/// blocked counter of its own tab.
+pub const BLOCK_PROBE: &str = "(function(){var out=[],seen={};\
+function add(u,k){if(typeof u!=='string'||!/^https?:/i.test(u)||seen[u])return;seen[u]=1;if(out.length<800)out.push([u,k]);}\
+try{var q=document.querySelectorAll('script[src],img,iframe[src],frame[src],link[href],source[src],video[src],audio[src],embed[src],object[data],input[type=image]');\
+for(var i=0;i<q.length;i++){var e=q[i],t=e.tagName;\
+if(t==='SCRIPT')add(e.src,'s');\
+else if(t==='IMG'||t==='INPUT'){add(e.src,'i');add(e.currentSrc,'i');}\
+else if(t==='IFRAME'||t==='FRAME')add(e.src,'f');\
+else if(t==='LINK'){var r=(e.rel||'').toLowerCase(),a=(e.as||'').toLowerCase();\
+if(r.indexOf('stylesheet')>=0)add(e.href,'c');\
+else if(/preload|prefetch/.test(r))add(e.href,a==='script'?'s':a==='style'?'c':a==='image'?'i':a==='font'?'n':'o');}\
+else if(t==='OBJECT'||t==='EMBED')add(t==='OBJECT'?e.data:e.src,'o');\
+else add(e.src,'m');}}catch(_){}return out;})()";
+
+/// Parse [`BLOCK_PROBE`]'s answer (malformed entries are skipped).
+pub fn parse_block_probe(json: &str) -> Vec<(String, ResourceType)> {
+    let Ok(list) = serde_json::from_str::<Vec<(String, String)>>(json) else { return Vec::new() };
+    list.into_iter()
+        .take(800)
+        .filter(|(url, _)| url.len() <= 4096 && (url.starts_with("http://") || url.starts_with("https://")))
+        .map(|(url, kind)| {
+            let kind = match kind.as_str() {
+                "s" => ResourceType::Script,
+                "i" => ResourceType::Image,
+                "f" => ResourceType::Subdocument,
+                "c" => ResourceType::Stylesheet,
+                "n" => ResourceType::Font,
+                "m" => ResourceType::Media,
+                _ => ResourceType::Other,
+            };
+            (url, kind)
+        })
+        .collect()
+}
+
+pub fn parse_sleep_probe(json: &str) -> Option<SleepProbe> {
+    let (x, y, playing): (f64, f64, bool) = serde_json::from_str(json).ok()?;
+    if !(x.is_finite() && y.is_finite()) {
+        return None;
+    }
+    Some(SleepProbe { scroll: (x.max(0.0), y.max(0.0)), playing_media: playing })
+}
+
+/// Restore a saved scroll position once the page has loaded. Retries for a
+/// second while late content (images, fonts) grows the page.
+pub fn restore_scroll(x: f64, y: f64) -> String {
+    let (x, y) = (x.max(0.0).round(), y.max(0.0).round());
+    format!(
+        "(function(x,y){{var n=0;function go(){{window.scrollTo(x,y);\
+if((Math.abs(window.scrollY-y)>2||Math.abs(window.scrollX-x)>2)&&++n<10)setTimeout(go,100);}}go();}})({x},{y})"
+    )
+}
+
+/// Parse a string returned by a script (JSON-encoded by the engine).
+pub fn parse_string(json: &str) -> Option<String> {
+    serde_json::from_str::<String>(json).ok()
+}
+
+/// Address of the image under a point given as shares of the page's width and height, or "".
+pub fn image_address_at(x: f64, y: f64) -> String {
+    format!(
+        r#"(function(){{function find(root,x,y){{var all=root.elementsFromPoint(x,y);for(var i=0;i<all.length;i++){{var e=all[i],t=e.localName,r;if(e.shadowRoot&&e.shadowRoot!==root&&(r=find(e.shadowRoot,x,y)))return r;if(t==="iframe"&&e.contentDocument){{var b=e.getBoundingClientRect();if(r=find(e.contentDocument,x-b.left-e.clientLeft,y-b.top-e.clientTop))return r;}}if(t==="img"||t==="input"&&e.type==="image"){{if(r=e.currentSrc||e.src)return r;}}if(t==="image"&&e.href&&e.href.baseVal)return new URL(e.href.baseVal,e.baseURI).href;}}return"";}}try{{return find(document,{x}*innerWidth,{y}*innerHeight);}}catch(_){{return"";}}}})()"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unclear_answer_about_a_page_counts_as_unsaved() {
+        assert!(!has_unsaved("0") && !has_unsaved(" 0 "));
+        for other in ["1", "", "null", "\"0\"", "-1", "{}"] {
+            assert!(has_unsaved(other), "{other}");
+        }
+        assert!(unsaved_probe(true).contains("if(!true)return 0") && unsaved_probe(false).contains("if(!false)return 0"));
+        assert!(!unsaved_probe(true).contains("userActivation"), "our own scripts count there");
+    }
+
+    #[test]
+    fn cosmetic_count_comes_from_the_page_and_is_bounded() {
+        let js = cosmetic_hide("a[title=\"x\"], .ad { display: none !important; }");
+        assert!(js.contains(r#"a[title=\"x\"], .ad"#));
+        assert_eq!(parse_cosmetic_hidden("3"), 3);
+        assert_eq!(parse_cosmetic_hidden("3.0"), 3);
+        for bad in ["", "null", "\"7\"", "-4", "{}"] {
+            assert_eq!(parse_cosmetic_hidden(bad), 0, "{bad}");
+        }
+        assert_eq!(parse_cosmetic_hidden("1e300"), 9_999);
+    }
+
+    #[test]
+    fn find_escapes_the_query() {
+        let s = find("a\"); alert(1); (\"", 0);
+        assert!(s.contains(r#""a\"); alert(1); (\"""#));
+        assert!(s.ends_with(", 0)"));
+        let s = find("</script>\n", -1);
+        assert!(s.contains(r#""</script>\n""#));
+    }
+
+    #[test]
+    fn parses_engine_results() {
+        assert_eq!(parse_find(r#"{"total":12,"current":3}"#), Some(FindResult { total: 12, current: 3 }));
+        assert_eq!(parse_find("null"), None);
+        let p = parse_sleep_probe("[0,1840.5,true]").unwrap();
+        assert_eq!(p.scroll, (0.0, 1840.5));
+        assert!(p.playing_media);
+        assert_eq!(parse_sleep_probe("[1,2]"), None);
+        assert_eq!(parse_string(r#""https://a.com/i.png""#).as_deref(), Some("https://a.com/i.png"));
+    }
+
+    #[test]
+    fn scroll_restore_is_numeric_only() {
+        let s = restore_scroll(-5.0, 1200.4);
+        assert!(s.ends_with("(0,1200)"));
+    }
+
+    #[test]
+    fn block_probe_answers_are_parsed_defensively() {
+        let list = parse_block_probe(
+            r#"[["https://ads.example/a.js","s"],["https://x.example/p.gif","i"],["javascript:alert(1)","s"],["https://f.example/","f"],[1,2]]"#,
+        );
+        // A malformed entry makes the whole answer invalid: nothing is counted.
+        assert!(list.is_empty());
+        let list = parse_block_probe(
+            r#"[["https://ads.example/a.js","s"],["https://x.example/p.gif","i"],["javascript:alert(1)","s"],["https://f.example/","zz"]]"#,
+        );
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].1, ResourceType::Script);
+        assert_eq!(list[1].1, ResourceType::Image);
+        assert_eq!(list[2].1, ResourceType::Other);
+        assert!(parse_block_probe("null").is_empty());
+        assert!(parse_block_probe("not json").is_empty());
+    }
+}

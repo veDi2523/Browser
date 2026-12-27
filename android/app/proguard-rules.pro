@@ -1,0 +1,2 @@
+-keep class com.gunwale.browser.NativeBridge { *; }
+-keep class com.gunwale.browser.KeystoreVault { *; }

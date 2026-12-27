@@ -1,0 +1,636 @@
+//! Omnibox logic: decide whether typed text is a URL or a search, normalise
+//! URLs, build search URLs and classify connection security.
+//!
+//! Everything here is pure and covered by unit tests.
+
+use std::borrow::Cow;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::branding::PROTOCOL_SCHEME;
+
+/// Search engines offered in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchEngine {
+    #[default]
+    DuckDuckGo,
+    Google,
+    Brave,
+    Startpage,
+    Custom,
+}
+
+impl SearchEngine {
+    /// Query template; `%s` is replaced by the URL-encoded query.
+    pub fn template(self) -> &'static str {
+        match self {
+            SearchEngine::DuckDuckGo => "https://duckduckgo.com/?q=%s",
+            SearchEngine::Google => "https://www.google.com/search?q=%s",
+            SearchEngine::Brave => "https://search.brave.com/search?q=%s",
+            SearchEngine::Startpage => "https://www.startpage.com/do/search?q=%s",
+            // Custom engines fall back to DuckDuckGo when their template is invalid.
+            SearchEngine::Custom => "https://duckduckgo.com/?q=%s",
+        }
+    }
+}
+
+/// What the omnibox decided to do with the input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OmniboxTarget {
+    /// Load this (normalised) URL.
+    Url(String),
+    /// Run a search; the value is the full search URL.
+    Search(String),
+    /// An address the browser doesn't open, such as `javascript:` or `chrome://settings`. It
+    /// gets a local error page: what was typed must not reach the search engine.
+    Refused(String),
+}
+
+impl OmniboxTarget {
+    pub fn into_url(self) -> String {
+        match self {
+            OmniboxTarget::Url(u) | OmniboxTarget::Search(u) | OmniboxTarget::Refused(u) => u,
+        }
+    }
+}
+
+/// Connection security indicator shown next to the address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Security {
+    Secure,
+    Insecure,
+    Internal,
+    None,
+}
+
+/// How long the page asked for with Back or Forward may take to answer.
+const HISTORY_MOVE_LIMIT: Duration = Duration::from_secs(20);
+
+/// Tells a page shown again with Back or Forward, which is not a new visit,
+/// from a page opened by any other means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryMove {
+    Asked { back: bool, at: Instant },
+    /// The page the move asked for is loading.
+    Loading,
+}
+
+impl HistoryMove {
+    pub fn back() -> Self {
+        Self::Asked { back: true, at: Instant::now() }
+    }
+
+    pub fn forward() -> Self {
+        Self::Asked { back: false, at: Instant::now() }
+    }
+
+    /// The tab started to show a page: is it the one the move asked for? Moves
+    /// inside one page load nothing, so the page may come from a later click,
+    /// which leaves nothing to go forward to.
+    pub fn page_started(self, can_go_forward: bool) -> Option<Self> {
+        let Self::Asked { back, at } = self else { return None };
+        (at.elapsed() < HISTORY_MOVE_LIMIT && (can_go_forward || !back)).then_some(Self::Loading)
+    }
+}
+
+/// Longest address the address bar shows (bytes), the same as the field's `maxlength`.
+pub const SHOWN_URL_LIMIT: usize = 16 * 1024;
+
+/// Enter on an address too long for the bar must open all of it, not the part that fits.
+pub fn whole_address<'a>(input: &'a str, current: &'a str) -> &'a str {
+    if current.len() > SHOWN_URL_LIMIT && input == crate::tabs::cut(current, SHOWN_URL_LIMIT) { current } else { input }
+}
+
+/// Resolve omnibox input. Returns `None` for empty input.
+pub fn resolve_input(input: &str, engine: SearchEngine, custom_template: &str) -> Option<OmniboxTarget> {
+    let text = &unbroken(input);
+    if text.is_empty() {
+        return None;
+    }
+    if let Some(url) = normalize_url(text) {
+        return Some(OmniboxTarget::Url(url));
+    }
+    if is_refused(text) {
+        return Some(OmniboxTarget::Refused(text.to_string()));
+    }
+    Some(OmniboxTarget::Search(search_url(engine, custom_template, text)))
+}
+
+/// The input without line breaks and tabs. Text copied from a document or a terminal can break an
+/// address in two: the pieces are joined when they make one address, and are words otherwise.
+fn unbroken(input: &str) -> Cow<'_, str> {
+    const BREAKS: [char; 3] = ['\r', '\n', '\t'];
+    let text = input.trim();
+    if !text.contains(BREAKS) {
+        return Cow::Borrowed(text);
+    }
+    let mut pieces = text.split(BREAKS).map(str::trim).filter(|p| !p.is_empty());
+    let first = pieces.next().unwrap_or_default();
+    let rest: Vec<&str> = pieces.collect();
+    let starts_address = first.contains("://") || normalize_url(first).is_some();
+    // Two addresses on two lines are not one.
+    if starts_address && !rest.iter().any(|p| p.contains("://")) {
+        let joined = first.to_string() + &rest.concat();
+        if normalize_url(&joined).is_some() || is_refused(&joined) {
+            return Cow::Owned(joined);
+        }
+    }
+    Cow::Owned(std::iter::once(first).chain(rest).collect::<Vec<_>>().join(" "))
+}
+
+/// The address with its scheme and host in lower case, as engines give them. Imported ones may
+/// have capitals there, and would then never match the same page.
+pub fn lower_host(url: &str) -> Cow<'_, str> {
+    let Some(start) = url.find("://").map(|at| at + 3) else { return Cow::Borrowed(url) };
+    let end = url[start..].find(['/', '?', '#']).map_or(url.len(), |at| start + at);
+    // The name and the password before the host keep their capitals.
+    let host = url[start..end].rfind('@').map_or(start, |at| start + at + 1);
+    if !url[..start].bytes().chain(url[host..end].bytes()).any(|b| b.is_ascii_uppercase()) {
+        return Cow::Borrowed(url);
+    }
+    let lower = |part: &str| part.to_ascii_lowercase();
+    Cow::Owned(format!("{}{}{}{}", lower(&url[..start]), &url[start..host], lower(&url[host..end]), &url[end..]))
+}
+
+/// Whether the text is an address of a kind that the browser doesn't open. Text that only looks a
+/// bit like one (`define:word`, `about: the book`) is a search, as in other browsers.
+fn is_refused(text: &str) -> bool {
+    let Some((scheme, rest)) = text.split_once(':') else { return false };
+    let scheme = scheme.to_ascii_lowercase();
+    if !scheme.starts_with(|c: char| c.is_ascii_lowercase())
+        || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return false;
+    }
+    match scheme.as_str() {
+        "http" | "https" | "file" => false,
+        "javascript" | "vbscript" => true,
+        "data" | "blob" | "filesystem" => rest.starts_with(|c: char| !c.is_whitespace()),
+        "about" | "view-source" => !rest.is_empty() && !rest.contains(char::is_whitespace),
+        _ => rest.starts_with("//"),
+    }
+}
+
+/// Whether a tab can load the address. The others get the error page.
+pub fn can_open(url: &str) -> bool {
+    let is = |scheme: &str| url.get(..scheme.len()).is_some_and(|s| s.eq_ignore_ascii_case(scheme));
+    url.is_empty()
+        || url.eq_ignore_ascii_case("about:blank")
+        || is("http:")
+        || is("https:")
+        || is("file:")
+        || (is(PROTOCOL_SCHEME) && url[PROTOCOL_SCHEME.len()..].starts_with(':'))
+}
+
+/// The address without the user name and the password it may carry (`https://user:password@site/`).
+/// Only the engine gets those: they are never shown nor saved.
+pub fn without_credentials(url: &str) -> Cow<'_, str> {
+    // The common case, without parsing: no `@` before the path.
+    let authority = url.split_once("://").map_or("", |(_, rest)| rest.split(['/', '?', '#', '\\']).next().unwrap_or_default());
+    if !authority.contains('@') {
+        return Cow::Borrowed(url);
+    }
+    match Url::parse(url) {
+        Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            Cow::Owned(parsed.to_string())
+        }
+        _ => Cow::Borrowed(url),
+    }
+}
+
+/// Build a search URL for `query`.
+pub fn search_url(engine: SearchEngine, custom_template: &str, query: &str) -> String {
+    let template = if engine == SearchEngine::Custom && is_valid_custom_template(custom_template) {
+        custom_template.trim()
+    } else {
+        engine.template()
+    };
+    let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+    if template.contains("%s") { template.replacen("%s", &encoded, 1) } else { format!("{template}{encoded}") }
+}
+
+/// A custom search template must be an http(s) URL.
+pub fn is_valid_custom_template(template: &str) -> bool {
+    let t = template.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let probe = t.replace("%s", "test");
+    matches!(Url::parse(&probe), Ok(u) if matches!(u.scheme(), "http" | "https") && u.host().is_some())
+}
+
+/// If `text` looks like a URL, return it normalised (with a scheme).
+pub fn normalize_url(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().any(char::is_whitespace) {
+        return None;
+    }
+
+    // Explicit schemes we accept as-is.
+    let lower = text.to_ascii_lowercase();
+    let internal_prefix = format!("{PROTOCOL_SCHEME}:");
+    if lower.starts_with(&internal_prefix) {
+        return normalize_internal(text);
+    }
+    if lower == "about:blank" {
+        return Some("about:blank".to_string());
+    }
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://") {
+        let url = Url::parse(text).ok()?;
+        if url.scheme() != "file" && url.host().is_none() {
+            return None;
+        }
+        return Some(url.to_string());
+    }
+
+    // No scheme: split off host[:port] from the rest.
+    let split_at = text.find(['/', '?', '#']).unwrap_or(text.len());
+    let (authority, rest) = text.split_at(split_at);
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let (host, port) = split_host_port(authority)?;
+    if let Some(port) = port
+        && (port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) || port.parse::<u16>().is_err())
+    {
+        return None;
+    }
+
+    let scheme = if is_local_host(host) {
+        "http"
+    } else if host.parse::<Ipv4Addr>().is_ok() || is_plausible_domain(host) {
+        "https"
+    } else if port.is_some() && is_plausible_hostname_label(host) {
+        // e.g. `devbox:8080` on a local network.
+        "http"
+    } else {
+        return None;
+    };
+
+    let candidate = format!("{scheme}://{authority}{rest}");
+    let url = Url::parse(&candidate).ok()?;
+    url.host()?;
+    Some(url.to_string())
+}
+
+fn normalize_internal(text: &str) -> Option<String> {
+    // Accept `gunwale://settings`, `gunwale:settings`, `GUNWALE://About/`.
+    let after = &text[PROTOCOL_SCHEME.len() + 1..];
+    let after = after.trim_start_matches('/');
+    let host: String = after.split(['/', '?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+    if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    let rest = &after[host.len()..];
+    Some(format!("{PROTOCOL_SCHEME}://{host}{rest}"))
+}
+
+fn split_host_port(authority: &str) -> Option<(&str, Option<&str>)> {
+    if let Some(stripped) = authority.strip_prefix('[') {
+        // IPv6 literal: [::1]:8080
+        let end = stripped.find(']')?;
+        let host = &authority[..end + 2];
+        let after = &stripped[end + 1..];
+        let port = match after.strip_prefix(':') {
+            Some(p) => Some(p),
+            None if after.is_empty() => None,
+            None => return None,
+        };
+        return Some((host, port));
+    }
+    match authority.rsplit_once(':') {
+        Some((h, p)) => Some((h, Some(p))),
+        None => Some((authority, None)),
+    }
+}
+
+/// `localhost`, loopback, private and link-local addresses get `http://`.
+pub fn is_local_host(host: &str) -> bool {
+    let h = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") {
+        return true;
+    }
+    match h.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => is_local_v4(v4),
+        Ok(IpAddr::V6(v6)) => is_local_v6(v6),
+        Err(_) => false,
+    }
+}
+
+fn is_local_v4(ip: Ipv4Addr) -> bool {
+    ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+}
+
+fn is_local_v6(ip: Ipv6Addr) -> bool {
+    let first = ip.segments()[0];
+    ip.is_loopback() || ip.is_unspecified() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+}
+
+fn is_plausible_hostname_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+}
+
+/// A domain needs at least two labels and an alphabetic TLD (or punycode).
+fn is_plausible_domain(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 || !labels.iter().all(|l| is_plausible_hostname_label(l)) {
+        return false;
+    }
+    let tld = labels[labels.len() - 1];
+    tld.starts_with("xn--") || (tld.chars().count() >= 2 && tld.chars().all(char::is_alphabetic))
+}
+
+/// Classify a (display) URL for the address bar security indicator.
+pub fn security_of(url: &str) -> Security {
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        Security::Secure
+    } else if lower.starts_with("http://") {
+        Security::Insecure
+    } else if lower.starts_with(&format!("{PROTOCOL_SCHEME}:")) {
+        Security::Internal
+    } else {
+        Security::None
+    }
+}
+
+/// Ports of other services (mail, SSH, printers...) that no web page may reach: the "bad ports" of
+/// the Fetch standard, and 0. Sorted.
+const BLOCKED_PORTS: [u16; 83] = [
+    0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109,
+    110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531,
+    532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060,
+    5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+];
+
+/// Whether browsers refuse to open the address because of its port.
+pub fn is_blocked_port(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| has_blocked_port(&u))
+}
+
+fn has_blocked_port(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.port().is_some_and(|p| BLOCKED_PORTS.binary_search(&p).is_ok())
+}
+
+/// Whether WebKit may refuse the address before it connects: then it shows an empty page and
+/// reports no error. Newer versions refuse `0.0.0.0` too.
+pub fn webkit_refuses(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| {
+        has_blocked_port(&u) || matches!(u.host(), Some(url::Host::Ipv4(ip)) if ip.is_unspecified())
+    })
+}
+
+/// Best-effort hostname of a URL, used for monogram icons and blocking.
+pub fn host_of(url: &str) -> Option<String> {
+    Url::parse(url).ok()?.host_str().map(|h| h.trim_start_matches("www.").to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(input: &str) -> Option<String> {
+        normalize_url(input)
+    }
+
+    fn target(input: &str) -> OmniboxTarget {
+        resolve_input(input, SearchEngine::DuckDuckGo, "").unwrap()
+    }
+
+    #[test]
+    fn addresses_of_other_kinds_never_become_searches() {
+        for text in [
+            "javascript:alert(1)",
+            "JavaScript: alert(1)",
+            "data:text/html,<h1>a b</h1>",
+            "about:config",
+            "chrome://settings",
+            "foo+bar://x y",
+            "view-source:https://a.test/",
+        ] {
+            assert_eq!(target(text), OmniboxTarget::Refused(text.to_string()));
+            assert!(!can_open(text), "{text}");
+        }
+        for text in ["define:word", "about: the book", "data: what is it", "éé:/", "a b://c", "site:a.test x"] {
+            assert!(matches!(target(text), OmniboxTarget::Search(_)), "{text}");
+        }
+        let internal = crate::branding::internal_url("settings");
+        for url in ["", "about:blank", "https://a.test/", "HTTP://a.test", "file:///tmp/x", &internal] {
+            assert!(can_open(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn an_address_broken_in_lines_is_one_address() {
+        let joined = |s: &str| OmniboxTarget::Url(s.to_string());
+        assert_eq!(target("http://127.0.0.1:8080/\ne\tcho\r\n"), joined("http://127.0.0.1:8080/echo"));
+        assert_eq!(target("https://\nexample.com/a"), joined("https://example.com/a"));
+        assert_eq!(target("example.com/long-\r\n  path"), joined("https://example.com/long-path"));
+        let search = |q: &str| OmniboxTarget::Search(search_url(SearchEngine::DuckDuckGo, "", q));
+        assert_eq!(target("two\nwords"), search("two words"));
+        assert_eq!(target("https://a.test/\nhttps://b.test/"), search("https://a.test/ https://b.test/"));
+    }
+
+    #[test]
+    fn hosts_are_compared_in_lower_case() {
+        for (url, lower) in [
+            ("HTTPS://GitHub.COM/Rust-Lang?Q=A", "https://github.com/Rust-Lang?Q=A"),
+            ("https://Me:Pass@A.test", "https://Me:Pass@a.test"),
+            ("https://a.test/B", "https://a.test/B"),
+            ("Café", "Café"),
+        ] {
+            assert_eq!(lower_host(url), lower);
+        }
+    }
+
+    #[test]
+    fn credentials_are_taken_out_of_addresses() {
+        for (url, clean) in [
+            ("http://user:pass@127.0.0.1:81/a?b#c", "http://127.0.0.1:81/a?b#c"),
+            ("https://user@a.test/", "https://a.test/"),
+            ("https://us%40er:p%3A@a.test/", "https://a.test/"),
+            ("https://a.test/@me?x=a:b@c", "https://a.test/@me?x=a:b@c"),
+            ("https://a.test", "https://a.test"),
+            ("not an address", "not an address"),
+        ] {
+            assert_eq!(without_credentials(url), clean);
+        }
+    }
+
+    #[test]
+    fn only_the_page_a_history_move_asked_for_is_a_revisit() {
+        assert_eq!(HistoryMove::back().page_started(true), Some(HistoryMove::Loading));
+        assert_eq!(HistoryMove::forward().page_started(false), Some(HistoryMove::Loading));
+        // Going back inside the page and then following a link: a new page.
+        assert_eq!(HistoryMove::back().page_started(false), None);
+        // Another page took over before the first one finished.
+        assert_eq!(HistoryMove::Loading.page_started(true), None);
+        if let Some(at) = Instant::now().checked_sub(HISTORY_MOVE_LIMIT) {
+            assert_eq!(HistoryMove::Asked { back: false, at }.page_started(true), None);
+        }
+    }
+
+    #[test]
+    fn bare_domains_get_https() {
+        assert_eq!(url("example.com").as_deref(), Some("https://example.com/"));
+        assert_eq!(url("Example.COM/path?q=1").as_deref(), Some("https://example.com/path?q=1"));
+        assert_eq!(url("sub.domain.co.uk").as_deref(), Some("https://sub.domain.co.uk/"));
+        assert_eq!(url("example.com:8443").as_deref(), Some("https://example.com:8443/"));
+    }
+
+    #[test]
+    fn local_hosts_get_http() {
+        assert_eq!(url("localhost").as_deref(), Some("http://localhost/"));
+        assert_eq!(url("localhost:3000").as_deref(), Some("http://localhost:3000/"));
+        assert_eq!(url("localhost:3000/api").as_deref(), Some("http://localhost:3000/api"));
+        assert_eq!(url("127.0.0.1:8080").as_deref(), Some("http://127.0.0.1:8080/"));
+        assert_eq!(url("192.168.1.10").as_deref(), Some("http://192.168.1.10/"));
+        assert_eq!(url("[::1]:8080").as_deref(), Some("http://[::1]:8080/"));
+        assert_eq!(url("devbox:8080").as_deref(), Some("http://devbox:8080/"));
+        assert_eq!(url("printer.local").as_deref(), Some("http://printer.local/"));
+    }
+
+    #[test]
+    fn public_ip_gets_https() {
+        assert_eq!(url("8.8.8.8").as_deref(), Some("https://8.8.8.8/"));
+    }
+
+    #[test]
+    fn explicit_schemes_are_kept() {
+        assert_eq!(url("https://example.com").as_deref(), Some("https://example.com/"));
+        assert_eq!(url("http://example.com/a").as_deref(), Some("http://example.com/a"));
+        assert_eq!(url("HTTPS://Example.com").as_deref(), Some("https://example.com/"));
+        assert_eq!(url("about:blank").as_deref(), Some("about:blank"));
+        assert!(url("file:///tmp/a.html").is_some());
+        assert!(url("https://").is_none());
+    }
+
+    #[test]
+    fn internal_urls_are_normalised() {
+        let s = PROTOCOL_SCHEME;
+        assert_eq!(url(&format!("{s}://settings")), Some(format!("{s}://settings")));
+        assert_eq!(url(&format!("{s}:about")), Some(format!("{s}://about")));
+        assert_eq!(url(&format!("{}://NewTab", s.to_uppercase())), Some(format!("{s}://newtab")));
+        assert_eq!(url(&format!("{s}://")), None);
+    }
+
+    #[test]
+    fn non_urls_become_searches() {
+        for q in ["hello world", "rust", "3.14", "what is rust?", "foo:bar", "user@example.com", "a."] {
+            assert!(url(q).is_none(), "{q:?} should not be a URL");
+        }
+    }
+
+    #[test]
+    fn resolve_input_dispatches() {
+        assert_eq!(resolve_input("   ", SearchEngine::DuckDuckGo, ""), None);
+        assert_eq!(
+            resolve_input("example.com", SearchEngine::Google, ""),
+            Some(OmniboxTarget::Url("https://example.com/".into()))
+        );
+        assert_eq!(
+            resolve_input("rust lang", SearchEngine::Google, ""),
+            Some(OmniboxTarget::Search("https://www.google.com/search?q=rust+lang".into()))
+        );
+    }
+
+    #[test]
+    fn search_urls_encode_queries() {
+        assert_eq!(search_url(SearchEngine::DuckDuckGo, "", "a&b=c"), "https://duckduckgo.com/?q=a%26b%3Dc");
+        assert_eq!(search_url(SearchEngine::Brave, "", "café"), "https://search.brave.com/search?q=caf%C3%A9");
+        assert!(search_url(SearchEngine::Startpage, "", "x").starts_with("https://www.startpage.com/"));
+    }
+
+    #[test]
+    fn custom_search_templates() {
+        assert_eq!(
+            search_url(SearchEngine::Custom, "https://kagi.com/search?q=%s", "rust"),
+            "https://kagi.com/search?q=rust"
+        );
+        assert_eq!(
+            search_url(SearchEngine::Custom, "https://example.org/find?term=", "rust"),
+            "https://example.org/find?term=rust"
+        );
+        // Invalid template falls back to DuckDuckGo.
+        assert_eq!(search_url(SearchEngine::Custom, "javascript:alert(%s)", "x"), "https://duckduckgo.com/?q=x");
+        assert!(!is_valid_custom_template(""));
+    }
+
+    #[test]
+    fn security_classification() {
+        assert_eq!(security_of("https://a.com"), Security::Secure);
+        assert_eq!(security_of("http://a.com"), Security::Insecure);
+        assert_eq!(security_of(&format!("{PROTOCOL_SCHEME}://newtab")), Security::Internal);
+        assert_eq!(security_of("about:blank"), Security::None);
+    }
+
+    #[test]
+    fn ports_that_browsers_block() {
+        assert!(BLOCKED_PORTS.is_sorted());
+        for url in [
+            "http://127.0.0.1:9/",
+            "http://localhost:9/path?q=1",
+            "https://example.com:9/",
+            "http://example.com:0/",
+            "https://example.com:22/",
+            "http://[::1]:6667/",
+            "http://example.com:10080/",
+        ] {
+            assert!(is_blocked_port(url), "{url}");
+            assert!(webkit_refuses(url), "{url}");
+        }
+        for url in [
+            "http://example.com/",
+            "http://example.com:80/",
+            "https://example.com:443/",
+            "http://localhost:3000/",
+            "http://127.0.0.1:59999/",
+            "https://example.com:8443/:9/",
+            "http://example.com/?u=http://127.0.0.1:9/",
+            "about:blank",
+            "file:///tmp/a.html",
+            "ftp://example.com:21/",
+            "not a url",
+        ] {
+            assert!(!is_blocked_port(url), "{url}");
+            assert!(!webkit_refuses(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn the_address_of_no_machine_is_refused_by_webkit_only() {
+        for url in ["http://0.0.0.0:8000/", "https://0.0.0.0/", "http://0/"] {
+            assert!(webkit_refuses(url), "{url}");
+            assert!(!is_blocked_port(url), "{url}");
+        }
+        assert!(!webkit_refuses("http://10.0.0.0/"));
+        assert!(!webkit_refuses("http://0.0.0.0.example.com/"));
+    }
+
+    #[test]
+    fn host_extraction() {
+        assert_eq!(host_of("https://www.example.com/x").as_deref(), Some("example.com"));
+        assert_eq!(host_of("not a url"), None);
+    }
+
+    #[test]
+    fn enter_on_an_address_too_long_for_the_bar_opens_all_of_it() {
+        let long = format!("https://a.example/?q={}", "x".repeat(SHOWN_URL_LIMIT));
+        let shown = crate::tabs::cut(&long, SHOWN_URL_LIMIT);
+        assert_eq!(whole_address(shown, &long), long);
+        assert_eq!(whole_address("https://b.example/", &long), "https://b.example/");
+        assert_eq!(whole_address("https://a.example/", "https://a.example/page"), "https://a.example/");
+    }
+}

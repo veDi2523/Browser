@@ -1,0 +1,965 @@
+//! Internal `scheme://` protocol: serves the embedded UI (top bar and internal
+//! pages) straight from the binary, and converts between the URL users see
+//! (`gunwale://settings`) and the URL each engine actually loads.
+//!
+//! WebView2 (Windows) exposes custom schemes as `https://<scheme>.<host>/`, so
+//! on Windows the load URL differs from the display URL. Everything else in the
+//! app works with display URLs only.
+
+use std::borrow::Cow;
+
+use http::{Request, Response, StatusCode, header};
+
+use crate::assets::Packed;
+use crate::branding::PROTOCOL_SCHEME;
+use crate::i18n;
+use crate::packed;
+
+/// Pages served by the internal protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InternalPage {
+    /// The top bar (and the New Tab page it draws). Never loadable in a tab.
+    Chrome,
+    /// Suggestions, find bar and popovers. Never loadable in a tab.
+    Overlay,
+    /// Display URL of the New Tab page; drawn by the top bar, not a document.
+    NewTab,
+    Settings,
+    History,
+    Bookmarks,
+    Downloads,
+    About,
+    HttpsWarning,
+    Welcome,
+    Passwords,
+    Error,
+    Stats,
+}
+
+impl InternalPage {
+    pub const ALL: [InternalPage; 13] = [
+        Self::Chrome,
+        Self::Overlay,
+        Self::NewTab,
+        Self::Settings,
+        Self::History,
+        Self::Bookmarks,
+        Self::Downloads,
+        Self::About,
+        Self::HttpsWarning,
+        Self::Welcome,
+        Self::Passwords,
+        Self::Error,
+        Self::Stats,
+    ];
+
+    pub fn host(self) -> &'static str {
+        match self {
+            Self::Chrome => "chrome",
+            Self::Overlay => "overlay",
+            Self::NewTab => "newtab",
+            Self::Settings => "settings",
+            Self::History => "history",
+            Self::Bookmarks => "bookmarks",
+            Self::Downloads => "downloads",
+            Self::About => "about",
+            Self::HttpsWarning => "https-warning",
+            Self::Welcome => "welcome",
+            Self::Passwords => "passwords",
+            Self::Error => "error",
+            Self::Stats => "stats",
+        }
+    }
+
+    /// Pages that load inside a tab's web view.
+    pub fn opens_in_tab(self) -> bool {
+        matches!(
+            self,
+            Self::Settings
+                | Self::History
+                | Self::Bookmarks
+                | Self::Downloads
+                | Self::About
+                | Self::HttpsWarning
+                | Self::Welcome
+                | Self::Passwords
+                | Self::Error
+                | Self::Stats
+        )
+    }
+
+    pub fn from_host(host: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.host().eq_ignore_ascii_case(host))
+    }
+
+    /// `gunwale://settings` style URL shown to the user.
+    pub fn display_url(self) -> String {
+        format!("{PROTOCOL_SCHEME}://{}", self.host())
+    }
+
+    /// URL the engine must load for this page.
+    pub fn load_url(self) -> String {
+        load_url_for(self.host(), "/")
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn load_url_for(host: &str, path: &str) -> String {
+    let ending = if known_hosts().any(|known| known == host) { "" } else { UNKNOWN_HOST_ENDING };
+    format!("https://{PROTOCOL_SCHEME}.{host}{ending}{path}")
+}
+
+#[cfg(not(target_os = "windows"))]
+fn load_url_for(host: &str, path: &str) -> String {
+    format!("{PROTOCOL_SCHEME}://{host}{path}")
+}
+
+/// Every host that we serve: the pages and the ones that only have files.
+pub fn known_hosts() -> impl Iterator<Item = &'static str> {
+    InternalPage::ALL.into_iter().map(InternalPage::host).chain([FAVICON_HOST, ASSETS_HOST, WALLPAPER_HOST])
+}
+
+/// Ending of the WebView2 form of a host that we don't serve. It is reserved (RFC 2606), so
+/// `<scheme>://app` can never load the website `https://<scheme>.app`.
+const UNKNOWN_HOST_ENDING: &str = ".invalid";
+
+/// The internal host behind `rest`, the part after `https://<scheme>.`. Anything that we did not
+/// make ourselves is a website: `<scheme>.netlify.app`, `<scheme>.com`, another port.
+fn host_of_web_form(rest: &str) -> Option<String> {
+    let host = rest.to_ascii_lowercase();
+    if known_hosts().any(|known| known == host) {
+        return Some(host);
+    }
+    let unknown = host.strip_suffix(UNKNOWN_HOST_ENDING)?;
+    (!unknown.is_empty() && !unknown.contains(['@', ':']) && !known_hosts().any(|known| known == unknown))
+        .then(|| unknown.to_string())
+}
+
+/// Parse either URL form into `(host, path-with-query)`.
+/// Accepts `gunwale://host/path` and the WebView2 form `http(s)://gunwale.host/path`, the second
+/// one only for the hosts that [`load_url_for`] writes.
+fn split_internal(url: &str) -> Option<(String, String)> {
+    let lower = url.to_ascii_lowercase();
+    let scheme_prefix = format!("{PROTOCOL_SCHEME}://");
+    let is_web_form = !lower.starts_with(&scheme_prefix);
+    let rest_start = if !is_web_form {
+        scheme_prefix.len()
+    } else {
+        let mut found = None;
+        for web in ["https://", "http://"] {
+            let prefix = format!("{web}{PROTOCOL_SCHEME}.");
+            if lower.starts_with(&prefix) {
+                found = Some(prefix.len());
+            }
+        }
+        found?
+    };
+    let rest = &url[rest_start..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = if is_web_form { host_of_web_form(&rest[..end])? } else { rest[..end].to_ascii_lowercase() };
+    if host.is_empty() {
+        return None;
+    }
+    let path = &rest[end..];
+    let path = if path.is_empty() || path.starts_with(['?', '#']) { format!("/{path}") } else { path.to_string() };
+    Some((host, path))
+}
+
+/// Host serving cached favicons: `<scheme>://favicon/<key>`.
+pub const FAVICON_HOST: &str = "favicon";
+
+/// Host serving embedded static UI images: `<scheme>://assets/ship-mark.svg`.
+pub const ASSETS_HOST: &str = "assets";
+
+/// Host serving the optional local New Tab wallpaper image.
+pub const WALLPAPER_HOST: &str = "wallpaper";
+
+/// URL of a cached favicon for the UI.
+pub fn favicon_url(key: &str) -> String {
+    load_url_for(FAVICON_HOST, &format!("/{key}"))
+}
+
+/// URL of the optional custom New Tab wallpaper (`?v=<version>` busts cache).
+pub fn wallpaper_url(version: u64) -> String {
+    load_url_for(WALLPAPER_HOST, &format!("/bg?v={version}"))
+}
+
+/// Origin of the favicon host as it appears in CSP source lists.
+fn favicon_origin() -> String {
+    load_url_for(FAVICON_HOST, "")
+}
+
+/// Origin of the wallpaper host as it appears in CSP source lists.
+fn wallpaper_origin() -> String {
+    load_url_for(WALLPAPER_HOST, "")
+}
+
+/// True for internal URLs a tab's internal view may show: our pages and the
+/// "not found" page for unknown hosts, but never the top bar, the overlay or
+/// the New Tab page (drawn by the top bar).
+pub fn loads_in_internal_view(url: &str) -> bool {
+    is_internal(url)
+        && !matches!(page_of(url), Some(InternalPage::Chrome | InternalPage::Overlay | InternalPage::NewTab))
+        && split_internal(url)
+            .is_some_and(|(host, _)| host != FAVICON_HOST && host != WALLPAPER_HOST && host != ASSETS_HOST)
+}
+
+/// Which internal page (if any) a URL points to, in either form.
+pub fn page_of(url: &str) -> Option<InternalPage> {
+    split_internal(url).and_then(|(host, _)| InternalPage::from_host(&host))
+}
+
+/// True for any URL in the internal scheme, known page or not.
+pub fn is_internal(url: &str) -> bool {
+    split_internal(url).is_some()
+}
+
+/// Engine URL -> URL shown in the address bar.
+pub fn to_display_url(raw: &str) -> String {
+    match split_internal(raw) {
+        Some((host, path)) if path == "/" || path == "/index.html" => format!("{PROTOCOL_SCHEME}://{host}"),
+        Some((host, path)) => format!("{PROTOCOL_SCHEME}://{host}{path}"),
+        None => raw.to_string(),
+    }
+}
+
+/// Address bar URL -> URL the engine should load.
+pub fn to_load_url(display: &str) -> String {
+    match split_internal(display) {
+        Some((host, path)) => load_url_for(&host, &path),
+        None => display.to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Embedded assets
+// ---------------------------------------------------------------------------
+
+const TOKENS_CSS: Packed = packed!("ui/shared/tokens.css");
+const MOTION_CSS: Packed = packed!("ui/shared/motion.css");
+const COMMON_JS: Packed = packed!("ui/shared/common.js");
+const SHORTCUTS_JS: Packed = packed!("ui/shared/shortcuts.js");
+const MOBILE_CSS: Packed = packed!("ui/mobile/mobile.css");
+const MOBILE_IPC_SHIM_JS: Packed = packed!("ui/mobile/ipc_shim.js");
+const PAGES_CSS: Packed = packed!("ui/pages/pages.css");
+const HISTORY_HTML: Packed = packed!("ui/pages/history.html");
+const HISTORY_JS: Packed = packed!("ui/pages/history.js");
+const BOOKMARKS_HTML: Packed = packed!("ui/pages/bookmarks.html");
+const BOOKMARKS_JS: Packed = packed!("ui/pages/bookmarks.js");
+const DOWNLOADS_HTML: Packed = packed!("ui/pages/downloads.html");
+const DOWNLOADS_JS: Packed = packed!("ui/pages/downloads.js");
+const LISTS_JS: Packed = packed!("ui/pages/lists.js");
+const SETTINGS_HTML: Packed = packed!("ui/pages/settings.html");
+const SETTINGS_CSS: Packed = packed!("ui/pages/settings.css");
+const SETTINGS_JS: Packed = packed!("ui/pages/settings.js");
+const SETTINGS_SEARCH_JS: Packed = packed!("ui/pages/settings_search.js");
+const ABOUT_HTML: Packed = packed!("ui/pages/about.html");
+const ABOUT_JS: Packed = packed!("ui/pages/about.js");
+const NOT_FOUND_HTML: Packed = packed!("ui/pages/notfound.html");
+const NOT_FOUND_JS: Packed = packed!("ui/pages/notfound.js");
+const HTTPS_WARNING_HTML: Packed = packed!("ui/pages/https_warning.html");
+const HTTPS_WARNING_JS: Packed = packed!("ui/pages/https_warning.js");
+const WELCOME_HTML: Packed = packed!("ui/pages/welcome.html");
+const WELCOME_CSS: Packed = packed!("ui/pages/welcome.css");
+const WELCOME_JS: Packed = packed!("ui/pages/welcome.js");
+const PASSWORDS_HTML: Packed = packed!("ui/pages/passwords.html");
+const PASSWORDS_JS: Packed = packed!("ui/pages/passwords.js");
+const ERROR_HTML: Packed = packed!("ui/pages/error.html");
+const ERROR_CSS: Packed = packed!("ui/pages/error.css");
+const ERROR_JS: Packed = packed!("ui/pages/error.js");
+const STATS_HTML: Packed = packed!("ui/pages/stats.html");
+const STATS_CSS: Packed = packed!("ui/pages/stats.css");
+const STATS_JS: Packed = packed!("ui/pages/stats.js");
+
+const HTML: &str = "text/html; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+const JS: &str = "text/javascript; charset=utf-8";
+const SVG: &str = "image/svg+xml";
+
+const SHIP_MARK_SVG: &[u8] = include_bytes!("../assets/icons/ship-mark.svg");
+const SHIP_MARK_SMALL_SVG: &[u8] = include_bytes!("../assets/icons/ship-mark-small.svg");
+const QL_WIKIPEDIA_SVG: &[u8] = include_bytes!("../assets/icons/quicklinks/wikipedia.svg");
+const QL_GITHUB_SVG: &[u8] = include_bytes!("../assets/icons/quicklinks/github.svg");
+const QL_YOUTUBE_SVG: &[u8] = include_bytes!("../assets/icons/quicklinks/youtube.svg");
+const QL_HACKERNEWS_SVG: &[u8] = include_bytes!("../assets/icons/quicklinks/hackernews.svg");
+
+fn static_asset(path: &str) -> Option<(&'static [u8], &'static str, bool)> {
+    match path {
+        "/assets/ship-mark.svg" | "/ship-mark.svg" => Some((SHIP_MARK_SVG, SVG, true)),
+        "/assets/ship-mark-small.svg" => Some((SHIP_MARK_SMALL_SVG, SVG, true)),
+        "/assets/ql/wikipedia.svg" | "/ql/wikipedia.svg" => Some((QL_WIKIPEDIA_SVG, SVG, true)),
+        "/assets/ql/github.svg" | "/ql/github.svg" => Some((QL_GITHUB_SVG, SVG, true)),
+        "/assets/ql/youtube.svg" | "/ql/youtube.svg" => Some((QL_YOUTUBE_SVG, SVG, true)),
+        "/assets/ql/hackernews.svg" | "/ql/hackernews.svg" => Some((QL_HACKERNEWS_SVG, SVG, true)),
+        _ => None,
+    }
+}
+
+fn respond_immutable_asset(
+    bytes: &'static [u8],
+    mime: &'static str,
+    sandbox_csp: bool,
+) -> Response<Cow<'static, [u8]>> {
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Referrer-Policy", "no-referrer");
+    if sandbox_csp {
+        builder = builder.header("Content-Security-Policy", FAVICON_CSP);
+    }
+    builder.body(Cow::Borrowed(bytes)).unwrap_or_else(|e| {
+        tracing::error!("failed to build immutable asset response: {e}");
+        Response::new(Cow::Borrowed(&b""[..]))
+    })
+}
+
+/// Content Security Policy for every internal document: no inline scripts, no
+/// remote code, and no framing by other origins (blocks clickjacking).
+/// Images may also come from the favicon host (random-key cached icons) and
+/// the local New Tab wallpaper host.
+pub fn csp() -> String {
+    format!(
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+img-src 'self' data: {} {}; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; \
+frame-ancestors 'none'",
+        favicon_origin(),
+        wallpaper_origin()
+    )
+}
+
+/// CSP for favicons themselves: an SVG opened directly can run nothing.
+const FAVICON_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+/// Look up an asset for `page` at `path`. Shared assets are served on every
+/// host (including unknown ones, so the "not found" page can be translated).
+fn asset(page: Option<InternalPage>, path: &str, lang: &str) -> Option<(Cow<'static, str>, &'static str)> {
+    let path = path.split(['?', '#']).next().unwrap_or("/");
+    if path == "/i18n.js" {
+        return Some((Cow::Owned(i18n::script_for_page(lang, page)), JS));
+    }
+    let shared = match path {
+        "/shared/pages.css" => Some((PAGES_CSS, CSS)),
+        "/shared/notfound.js" => Some((NOT_FOUND_JS, JS)),
+        "/shared/tokens.css" => Some((TOKENS_CSS, CSS)),
+        "/shared/motion.css" => Some((MOTION_CSS, CSS)),
+        "/shared/common.js" => Some((COMMON_JS, JS)),
+        "/shared/shortcuts.js" => Some((SHORTCUTS_JS, JS)),
+        "/shared/lists.js" => Some((LISTS_JS, JS)),
+        _ => None,
+    };
+    if let Some((file, mime)) = shared {
+        return Some((file.text(), mime));
+    }
+    let page = page?;
+    let found = match (page, path) {
+        (InternalPage::Settings, "/" | "/index.html") => Some((SETTINGS_HTML, HTML)),
+        (InternalPage::Settings, "/settings.css") => Some((SETTINGS_CSS, CSS)),
+        (InternalPage::Settings, "/settings.js") => Some((SETTINGS_JS, JS)),
+        (InternalPage::Settings, "/settings-search.js") => Some((SETTINGS_SEARCH_JS, JS)),
+        (InternalPage::History, "/" | "/index.html") => Some((HISTORY_HTML, HTML)),
+        (InternalPage::History, "/history.js") => Some((HISTORY_JS, JS)),
+        (InternalPage::Bookmarks, "/" | "/index.html") => Some((BOOKMARKS_HTML, HTML)),
+        (InternalPage::Bookmarks, "/bookmarks.js") => Some((BOOKMARKS_JS, JS)),
+        (InternalPage::Downloads, "/" | "/index.html") => Some((DOWNLOADS_HTML, HTML)),
+        (InternalPage::Downloads, "/downloads.js") => Some((DOWNLOADS_JS, JS)),
+        (InternalPage::About, "/" | "/index.html") => Some((ABOUT_HTML, HTML)),
+        (InternalPage::About, "/about.js") => Some((ABOUT_JS, JS)),
+        (InternalPage::HttpsWarning, "/" | "/index.html") => Some((HTTPS_WARNING_HTML, HTML)),
+        (InternalPage::HttpsWarning, "/https-warning.js") => Some((HTTPS_WARNING_JS, JS)),
+        (InternalPage::Welcome, "/" | "/index.html") => Some((WELCOME_HTML, HTML)),
+        (InternalPage::Welcome, "/welcome.css") => Some((WELCOME_CSS, CSS)),
+        (InternalPage::Welcome, "/welcome.js") => Some((WELCOME_JS, JS)),
+        (InternalPage::Passwords, "/" | "/index.html") => Some((PASSWORDS_HTML, HTML)),
+        (InternalPage::Passwords, "/passwords.js") => Some((PASSWORDS_JS, JS)),
+        (InternalPage::Error, "/" | "/index.html") => Some((ERROR_HTML, HTML)),
+        (InternalPage::Error, "/error.css") => Some((ERROR_CSS, CSS)),
+        (InternalPage::Error, "/error.js") => Some((ERROR_JS, JS)),
+        (InternalPage::Stats, "/" | "/index.html") => Some((STATS_HTML, HTML)),
+        (InternalPage::Stats, "/stats.css") => Some((STATS_CSS, CSS)),
+        (InternalPage::Stats, "/stats.js") => Some((STATS_JS, JS)),
+        _ => None,
+    };
+    found.map(|(file, mime)| (file.text(), mime))
+}
+
+fn respond(status: StatusCode, mime: &str, body: Cow<'static, str>) -> Response<Cow<'static, [u8]>> {
+    let bytes: Cow<'static, [u8]> = match body {
+        Cow::Borrowed(s) => Cow::Borrowed(s.as_bytes()),
+        Cow::Owned(s) => Cow::Owned(s.into_bytes()),
+    };
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Referrer-Policy", "no-referrer");
+    if mime == HTML {
+        builder = builder.header("Content-Security-Policy", csp()).header("X-Frame-Options", "DENY");
+    }
+    builder.body(bytes).unwrap_or_else(|e| {
+        tracing::error!("failed to build protocol response: {e}");
+        Response::new(Cow::Borrowed(&b""[..]))
+    })
+}
+
+/// Serve a request made to the internal scheme. Stateless and thread-safe, so
+/// the same handler can be registered once on a shared web context.
+pub fn handle(request: &Request<Vec<u8>>, lang: &str) -> Response<Cow<'static, [u8]>> {
+    let uri = request.uri().to_string();
+    let Some((host, path)) = split_internal(&uri) else {
+        return respond(StatusCode::BAD_REQUEST, HTML, NOT_FOUND_HTML.text());
+    };
+    let clean_path = path.split(['?', '#']).next().unwrap_or("/");
+    if host == ASSETS_HOST {
+        return match static_asset(clean_path) {
+            Some((bytes, mime, sandbox_csp)) => respond_immutable_asset(bytes, mime, sandbox_csp),
+            None => respond(StatusCode::NOT_FOUND, "text/plain", Cow::Borrowed("")),
+        };
+    }
+    if (clean_path.starts_with("/assets/") || clean_path.starts_with("/ql/") || clean_path == "/ship-mark.svg")
+        && let Some((bytes, mime, sandbox_csp)) = static_asset(clean_path)
+    {
+        return respond_immutable_asset(bytes, mime, sandbox_csp);
+    }
+    match asset(InternalPage::from_host(&host), &path, lang) {
+        Some((body, mime)) => respond(StatusCode::OK, mime, body),
+        None => respond(StatusCode::NOT_FOUND, HTML, NOT_FOUND_HTML.text()),
+    }
+}
+
+/// If `uri` is a favicon request, returns its key (validated).
+pub fn favicon_key_of(uri: &str) -> Option<String> {
+    let (host, path) = split_internal(uri)?;
+    if host != FAVICON_HOST {
+        return None;
+    }
+    let key = path.trim_start_matches('/').split(['?', '#']).next()?.to_string();
+    crate::favicons::is_valid_key(&key).then_some(key)
+}
+
+/// True if `uri` targets the local New Tab wallpaper route.
+pub fn is_wallpaper_url(uri: &str) -> bool {
+    split_internal(uri).is_some_and(|(host, _)| host == WALLPAPER_HOST)
+}
+
+/// Response for the optional New Tab wallpaper (or 404).
+pub fn wallpaper_response(data: Option<(String, Vec<u8>)>) -> Response<Cow<'static, [u8]>> {
+    let Some((mime, bytes)) = data else {
+        return respond(StatusCode::NOT_FOUND, "text/plain", Cow::Borrowed(""));
+    };
+    let mime = match mime.as_str() {
+        "image/jpeg" => "image/jpeg",
+        "image/webp" => "image/webp",
+        _ => "image/png",
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", FAVICON_CSP)
+        .body(Cow::Owned(bytes))
+        .unwrap_or_else(|_| Response::new(Cow::Borrowed(&b""[..])))
+}
+
+/// Response for a cached favicon (or 404).
+pub fn favicon_response(icon: Option<(String, Vec<u8>)>) -> Response<Cow<'static, [u8]>> {
+    let Some((mime, data)) = icon else {
+        return respond(StatusCode::NOT_FOUND, "text/plain", Cow::Borrowed(""));
+    };
+    let mime = if mime == "image/svg+xml" { "image/svg+xml" } else { "image/png" };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        // Keys never change meaning, but the icon behind a key can be refreshed.
+        .header(header::CACHE_CONTROL, "max-age=3600")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", FAVICON_CSP)
+        .body(Cow::Owned(data))
+        .unwrap_or_else(|_| Response::new(Cow::Borrowed(&b""[..])))
+}
+
+// ---------------------------------------------------------------------------
+// Android virtual origin (`https://gunwale.internal/<page>/`)
+// ---------------------------------------------------------------------------
+
+/// Virtual HTTPS origin used on Android so `WebViewClient.shouldInterceptRequest`
+/// provides full origin isolation, CSP, ES modules, and `addWebMessageListener`.
+pub const INTERNAL_ORIGIN: &str = "https://gunwale.internal";
+
+/// Engine-agnostic HTTP response returned to Android's `shouldInterceptRequest`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InternalResponse {
+    pub status: u16,
+    pub content_type: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// Convert a user-visible `gunwale://<page>[?query]` URL into its Android load URL
+/// (`https://gunwale.internal/<page>/[?query]`). Returns `None` for non-`gunwale://` URLs.
+pub fn load_url_of(display_url: &str) -> Option<String> {
+    let prefix = format!("{PROTOCOL_SCHEME}://");
+    let rest = display_url.strip_prefix(&prefix)?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = rest[..end].to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let tail = &rest[end..];
+    let tail = if tail.is_empty() || tail.starts_with(['?', '#']) {
+        format!("/{tail}")
+    } else {
+        tail.to_string()
+    };
+    Some(format!("{INTERNAL_ORIGIN}/{host}{tail}"))
+}
+
+/// True only when `url` is strictly on the `https://gunwale.internal` origin
+/// (followed by EOF, `/`, `?`, or `#`), never `https://gunwale.internal.evil.com/`.
+pub fn is_internal_origin_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix(INTERNAL_ORIGIN) else {
+        return false;
+    };
+    rest.is_empty() || rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#')
+}
+
+/// Convert an Android load URL (`https://gunwale.internal/<page>/[?query]`) back to
+/// its user-visible `gunwale://<page>[?query]` URL. Leaves external URLs unchanged.
+pub fn display_url_of(load_url: &str) -> String {
+    if !is_internal_origin_url(load_url) {
+        return load_url.to_string();
+    }
+    let rest = load_url.strip_prefix(INTERNAL_ORIGIN).unwrap_or("");
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    if rest.is_empty() {
+        return format!("{PROTOCOL_SCHEME}://newtab");
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = &rest[..end];
+    let tail = &rest[end..];
+    if tail.is_empty() || tail == "/" || tail == "/index.html" {
+        format!("{PROTOCOL_SCHEME}://{host}")
+    } else if let Some(q) = tail.strip_prefix("/?") {
+        format!("{PROTOCOL_SCHEME}://{host}?{q}")
+    } else if let Some(f) = tail.strip_prefix("/#") {
+        format!("{PROTOCOL_SCHEME}://{host}#{f}")
+    } else {
+        format!("{PROTOCOL_SCHEME}://{host}{tail}")
+    }
+}
+
+/// Content Security Policy tailored for Android's `https://gunwale.internal` origin.
+pub fn mobile_csp() -> String {
+    format!(
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+img-src 'self' data: {INTERNAL_ORIGIN}; font-src 'self' data:; connect-src 'self'; \
+base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
+}
+
+fn inject_mobile_tags(html: Cow<'static, str>) -> String {
+    let tags = "<link rel=\"stylesheet\" href=\"/mobile/mobile.css\">\
+<script src=\"/mobile/ipc_shim.js\"></script>";
+    let s = html.into_owned();
+    if let Some(pos) = s.find("</head>") {
+        let mut out = String::with_capacity(s.len() + tags.len());
+        out.push_str(&s[..pos]);
+        out.push_str(tags);
+        out.push_str(&s[pos..]);
+        out
+    } else {
+        format!("{tags}{s}")
+    }
+}
+
+fn unique_page_asset(path: &str) -> Option<(InternalPage, &'static str)> {
+    match path {
+        "/settings.css" => Some((InternalPage::Settings, "/settings.css")),
+        "/settings.js" => Some((InternalPage::Settings, "/settings.js")),
+        "/settings-search.js" => Some((InternalPage::Settings, "/settings-search.js")),
+        "/history.js" => Some((InternalPage::History, "/history.js")),
+        "/bookmarks.js" => Some((InternalPage::Bookmarks, "/bookmarks.js")),
+        "/downloads.js" => Some((InternalPage::Downloads, "/downloads.js")),
+        "/about.js" => Some((InternalPage::About, "/about.js")),
+        "/https-warning.js" => Some((InternalPage::HttpsWarning, "/https-warning.js")),
+        "/welcome.css" => Some((InternalPage::Welcome, "/welcome.css")),
+        "/welcome.js" => Some((InternalPage::Welcome, "/welcome.js")),
+        "/passwords.js" => Some((InternalPage::Passwords, "/passwords.js")),
+        "/error.css" => Some((InternalPage::Error, "/error.css")),
+        "/error.js" => Some((InternalPage::Error, "/error.js")),
+        "/stats.css" => Some((InternalPage::Stats, "/stats.css")),
+        "/stats.js" => Some((InternalPage::Stats, "/stats.js")),
+        _ => None,
+    }
+}
+
+fn mobile_ok(mime: &str, body: Vec<u8>, is_html: bool, immutable: bool, sandbox_csp: bool) -> InternalResponse {
+    let mut headers = vec![
+        ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
+        ("Referrer-Policy".to_string(), "no-referrer".to_string()),
+    ];
+    if immutable {
+        headers.push(("Cache-Control".to_string(), "public, max-age=31536000, immutable".to_string()));
+    } else {
+        headers.push(("Cache-Control".to_string(), "no-store".to_string()));
+    }
+    if is_html {
+        headers.push(("Content-Security-Policy".to_string(), mobile_csp()));
+        headers.push(("X-Frame-Options".to_string(), "DENY".to_string()));
+    } else if sandbox_csp {
+        headers.push(("Content-Security-Policy".to_string(), FAVICON_CSP.to_string()));
+    }
+    InternalResponse {
+        status: 200,
+        content_type: mime.to_string(),
+        headers,
+        body,
+    }
+}
+
+/// Serve a request to `https://gunwale.internal/...` for Android's `shouldInterceptRequest`.
+/// Returns `None` for non-internal origins, desktop-only hosts (`chrome`, `overlay`, `newtab`),
+/// or unknown pages/assets.
+pub fn serve_path(url: &str, lang: &str) -> Option<InternalResponse> {
+    let rest = url.strip_prefix(INTERNAL_ORIGIN)?;
+    if !rest.is_empty() && !rest.starts_with('/') && !rest.starts_with('?') && !rest.starts_with('#') {
+        return None;
+    }
+    let raw_path = rest.split(['?', '#']).next().unwrap_or("/");
+    let clean_path = if raw_path.is_empty() { "/" } else { raw_path };
+    if clean_path.contains("..") {
+        return None;
+    }
+
+    // Mobile bridge & responsive stylesheet.
+    match clean_path {
+        "/mobile/mobile.css" => return Some(mobile_ok(CSS, MOBILE_CSS.text().into_owned().into_bytes(), false, false, false)),
+        "/mobile/ipc_shim.js" => return Some(mobile_ok(JS, MOBILE_IPC_SHIM_JS.text().into_owned().into_bytes(), false, false, false)),
+        _ => {}
+    }
+
+    // Immutable vector assets.
+    if let Some((bytes, mime, sandbox)) = static_asset(clean_path) {
+        return Some(mobile_ok(mime, bytes.to_vec(), false, true, sandbox));
+    }
+
+    // Shared CSS/JS assets.
+    if clean_path.starts_with("/shared/")
+        && let Some((body, mime)) = asset(None, clean_path, lang)
+    {
+        return Some(mobile_ok(mime, body.into_owned().into_bytes(), false, false, false));
+    }
+
+    // Root `/i18n.js` (serves full locale bundle for internal pages).
+    if clean_path == "/i18n.js" {
+        return Some(mobile_ok(JS, i18n::script(lang).into_bytes(), false, false, false));
+    }
+
+    // Root-relative page assets (e.g. `/settings.css`, `/settings.js`).
+    if let Some((page, rel)) = unique_page_asset(clean_path)
+        && let Some((body, mime)) = asset(Some(page), rel, lang)
+    {
+        return Some(mobile_ok(mime, body.into_owned().into_bytes(), false, false, false));
+    }
+
+    // Page-scoped routes: `/<host>`, `/<host>/`, `/<host>/index.html`, `/<host>/<asset>`.
+    let trimmed = clean_path.trim_start_matches('/');
+    let (host, sub) = match trimmed.split_once('/') {
+        Some((h, s)) => (h, format!("/{s}")),
+        None => (trimmed, "/".to_string()),
+    };
+    let page = InternalPage::from_host(host)?;
+    if !page.opens_in_tab() {
+        return None;
+    }
+    if sub == "/i18n.js" {
+        return Some(mobile_ok(JS, i18n::script_for_page(lang, Some(page)).into_bytes(), false, false, false));
+    }
+    let (body, mime) = asset(Some(page), &sub, lang)?;
+    if mime == HTML {
+        let injected = inject_mobile_tags(body);
+        Some(mobile_ok(HTML, injected.into_bytes(), true, false, false))
+    } else {
+        Some(mobile_ok(mime, body.into_owned().into_bytes(), false, false, false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(rest: &str) -> String {
+        format!("{PROTOCOL_SCHEME}{rest}")
+    }
+
+    #[test]
+    fn page_detection_accepts_both_url_forms() {
+        assert_eq!(page_of(&s("://settings")), Some(InternalPage::Settings));
+        assert_eq!(page_of(&s("://NewTab/")), Some(InternalPage::NewTab));
+        assert_eq!(page_of(&format!("https://{PROTOCOL_SCHEME}.about/")), Some(InternalPage::About));
+        assert_eq!(page_of(&format!("http://{PROTOCOL_SCHEME}.chrome/index.html")), Some(InternalPage::Chrome));
+        assert_eq!(page_of(&s("://history")), Some(InternalPage::History));
+        assert_eq!(page_of(&s("://stats")), Some(InternalPage::Stats));
+        assert_eq!(page_of(&s("://overlay/")), Some(InternalPage::Overlay));
+        assert_eq!(page_of(&s("://unknown")), None);
+        assert!(is_internal(&s("://unknown")));
+        assert_eq!(page_of("https://example.com/"), None);
+        assert_eq!(page_of(&format!("https://evil.com/{PROTOCOL_SCHEME}.settings")), None);
+        assert_eq!(page_of(&format!("https://{PROTOCOL_SCHEME}example.com/")), None);
+    }
+
+    #[test]
+    fn websites_that_start_with_our_name_are_websites() {
+        for rest in [
+            ".netlify.app/",
+            ".netlify.app/settings",
+            ".app/",
+            ".dev",
+            ".com/?q=1",
+            ".site/privacy",
+            ".settings.example.com/",
+            ".settings:8443/",
+            ".settings@evil.com/",
+            ".settings.invalid/",
+            ".invalid/",
+            "-app.com/",
+            ".github.io/#settings",
+        ] {
+            for web in ["https", "http"] {
+                let url = format!("{web}://{PROTOCOL_SCHEME}{rest}");
+                assert!(!is_internal(&url), "{url}");
+                assert!(!loads_in_internal_view(&url), "{url}");
+                assert_eq!(page_of(&url), None, "{url}");
+                assert_eq!(to_display_url(&url), url);
+                assert_eq!(to_load_url(&url), url);
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_internal_pages_never_load_a_website() {
+        for host in ["app", "site", "netlify.app", "nope"] {
+            let display = s(&format!("://{host}"));
+            assert!(loads_in_internal_view(&display), "{display}");
+            let load = to_load_url(&display);
+            assert!(!load.contains(&format!("{PROTOCOL_SCHEME}.{host}/")), "{load}");
+            assert!(loads_in_internal_view(&load), "{load}");
+            assert_eq!(to_display_url(&load), display);
+            assert_eq!(get(&load).status(), StatusCode::NOT_FOUND);
+        }
+    }
+
+    #[test]
+    fn display_and_load_urls_round_trip() {
+        let display = s("://settings");
+        assert_eq!(to_display_url(&to_load_url(&display)), display);
+        assert_eq!(to_display_url(&format!("https://{PROTOCOL_SCHEME}.newtab/")), s("://newtab"));
+        assert_eq!(to_display_url("https://example.com/"), "https://example.com/");
+        assert_eq!(to_load_url("https://example.com/"), "https://example.com/");
+        assert_eq!(to_display_url(&s("://settings/?section=privacy")), s("://settings/?section=privacy"));
+    }
+
+    fn get(url: &str) -> Response<Cow<'static, [u8]>> {
+        let req = Request::builder().uri(url).body(Vec::new()).unwrap();
+        handle(&req, "en")
+    }
+
+    #[test]
+    fn serves_pages_with_security_headers() {
+        for page in InternalPage::ALL.into_iter().filter(|p| p.opens_in_tab()) {
+            let res = get(&page.load_url());
+            assert_eq!(res.status(), StatusCode::OK, "{page:?}");
+            assert_eq!(res.headers()[header::CONTENT_TYPE], HTML);
+            assert!(res.headers()["Content-Security-Policy"].to_str().unwrap().contains("frame-ancestors 'none'"));
+        }
+    }
+
+    #[test]
+    fn serves_shared_assets_and_rejects_unknown_paths() {
+        let res = get(&load_url_for("settings", "/shared/tokens.css"));
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_TYPE], CSS);
+        let res = get(&load_url_for("error", "/error.css"));
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_TYPE], CSS);
+        assert_eq!(get(&load_url_for("settings", "/error.css")).status(), StatusCode::NOT_FOUND);
+        for page in ["settings", "stats", "welcome"] {
+            let res = get(&load_url_for(page, &format!("/{page}.css")));
+            assert_eq!(res.status(), StatusCode::OK, "{page}.css");
+            assert!(res.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/css"));
+        }
+        assert_eq!(get(&load_url_for("about", "/settings.css")).status(), StatusCode::NOT_FOUND);
+        let res = get(&load_url_for("about", "/i18n.js"));
+        assert!(String::from_utf8_lossy(res.body()).contains("MB_I18N"));
+        // Chrome assets are not reachable from a tab page host and vice versa.
+        assert_eq!(get(&load_url_for("settings", "/app.js")).status(), StatusCode::NOT_FOUND);
+        assert_eq!(get(&load_url_for("chrome", "/settings.js")).status(), StatusCode::NOT_FOUND);
+        assert_eq!(get(&load_url_for("history", "/overlay.js")).status(), StatusCode::NOT_FOUND);
+        // Embedded quick-link SVGs are served immutably with sandboxed CSP.
+        for url in [
+            load_url_for(ASSETS_HOST, "/ql/wikipedia.svg"),
+            load_url_for("chrome", "/assets/ql/wikipedia.svg"),
+            load_url_for("chrome", "/assets/ql/github.svg"),
+            load_url_for("chrome", "/assets/ql/youtube.svg"),
+            load_url_for("chrome", "/assets/ql/hackernews.svg"),
+        ] {
+            let res = get(&url);
+            assert_eq!(res.status(), StatusCode::OK, "{url}");
+            assert_eq!(res.headers()[header::CONTENT_TYPE], SVG);
+            assert_eq!(res.headers()[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+            assert_eq!(res.headers()["X-Content-Type-Options"], "nosniff");
+            assert!(res.headers()["Content-Security-Policy"].to_str().unwrap().contains("sandbox"));
+            assert!(!res.body().is_empty());
+        }
+        // Pure vector ship-mark SVG is served immutably with sandboxed CSP.
+        for url in [
+            load_url_for(ASSETS_HOST, "/ship-mark.svg"),
+            load_url_for("chrome", "/assets/ship-mark.svg"),
+            load_url_for("about", "/assets/ship-mark.svg"),
+            load_url_for("settings", "/assets/ship-mark-small.svg"),
+            load_url_for("chrome", "/ship-mark.svg"),
+        ] {
+            let res = get(&url);
+            assert_eq!(res.status(), StatusCode::OK, "{url}");
+            assert_eq!(res.headers()[header::CONTENT_TYPE], SVG);
+            assert_eq!(res.headers()[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+            assert_eq!(res.headers()["X-Content-Type-Options"], "nosniff");
+            assert!(res.headers()["Content-Security-Policy"].to_str().unwrap().contains("sandbox"));
+            assert!(String::from_utf8_lossy(res.body()).contains("<svg"));
+        }
+        assert_eq!(get(&load_url_for(ASSETS_HOST, "/nope.png")).status(), StatusCode::NOT_FOUND);
+        assert!(!loads_in_internal_view(&s("://assets/ship-mark.svg")));
+        // The New Tab page is drawn by the top bar: nothing to load in a tab.
+        assert_eq!(get(&load_url_for("newtab", "/")).status(), StatusCode::NOT_FOUND);
+        assert_eq!(get(&load_url_for("nope", "/")).status(), StatusCode::NOT_FOUND);
+        assert_eq!(get(&load_url_for("settings", "/../../etc/passwd")).status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn ui_files_never_hardcode_the_product_name() {
+        for (name, body) in [
+            ("pages/settings.html", SETTINGS_HTML),
+            ("pages/about.html", ABOUT_HTML),
+            ("pages/settings.js", SETTINGS_JS),
+            ("pages/settings_search.js", SETTINGS_SEARCH_JS),
+            ("pages/about.js", ABOUT_JS),
+            ("pages/history.html", HISTORY_HTML),
+            ("pages/history.js", HISTORY_JS),
+            ("pages/bookmarks.html", BOOKMARKS_HTML),
+            ("pages/bookmarks.js", BOOKMARKS_JS),
+            ("pages/downloads.html", DOWNLOADS_HTML),
+            ("pages/downloads.js", DOWNLOADS_JS),
+            ("pages/lists.js", LISTS_JS),
+            ("shared/common.js", COMMON_JS),
+            ("shared/motion.css", MOTION_CSS),
+            ("pages/notfound.html", NOT_FOUND_HTML),
+            ("pages/notfound.js", NOT_FOUND_JS),
+            ("pages/https_warning.html", HTTPS_WARNING_HTML),
+            ("pages/https_warning.js", HTTPS_WARNING_JS),
+            ("pages/welcome.html", WELCOME_HTML),
+            ("pages/welcome.js", WELCOME_JS),
+            ("pages/passwords.html", PASSWORDS_HTML),
+            ("pages/passwords.js", PASSWORDS_JS),
+            ("pages/error.html", ERROR_HTML),
+            ("pages/error.css", ERROR_CSS),
+            ("pages/error.js", ERROR_JS),
+            ("pages/stats.html", STATS_HTML),
+            ("pages/stats.js", STATS_JS),
+        ] {
+            let body = body.text();
+            assert!(!body.contains(crate::branding::APP_NAME), "{name} hardcodes the product name");
+            assert!(!body.contains(&s("://")), "{name} hardcodes the internal scheme");
+        }
+    }
+
+    #[test]
+    fn favicon_urls_are_validated() {
+        let key = "0123456789abcdef";
+        assert_eq!(favicon_key_of(&favicon_url(key)).as_deref(), Some(key));
+        assert_eq!(favicon_key_of(&load_url_for("favicon", "/../../etc/passwd")), None);
+        assert_eq!(favicon_key_of(&load_url_for("settings", "/0123456789abcdef")), None);
+        let res = favicon_response(Some(("image/svg+xml".into(), b"<svg/>".to_vec())));
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "image/svg+xml");
+        assert!(res.headers()["Content-Security-Policy"].to_str().unwrap().contains("sandbox"));
+        assert_eq!(favicon_response(None).status(), StatusCode::NOT_FOUND);
+        assert!(csp().contains(&favicon_origin()));
+    }
+
+    #[test]
+    fn html_has_no_inline_scripts() {
+        for body in [
+            SETTINGS_HTML,
+            HISTORY_HTML,
+            BOOKMARKS_HTML,
+            DOWNLOADS_HTML,
+            ABOUT_HTML,
+            NOT_FOUND_HTML,
+            HTTPS_WARNING_HTML,
+            WELCOME_HTML,
+            PASSWORDS_HTML,
+            ERROR_HTML,
+            STATS_HTML,
+        ] {
+            let body = body.text();
+            for (i, _) in body.match_indices("<script") {
+                let tag_end = body[i..].find('>').unwrap() + i;
+                assert!(body[i..tag_end].contains("src="), "inline <script> would be blocked by the CSP");
+            }
+        }
+    }
+
+    #[test]
+    fn maps_gunwale_scheme_to_internal_origin() {
+        assert_eq!(load_url_of("gunwale://settings").as_deref(), Some("https://gunwale.internal/settings/"));
+        assert_eq!(load_url_of("gunwale://history?q=foo").as_deref(), Some("https://gunwale.internal/history/?q=foo"));
+        assert_eq!(load_url_of("https://example.com/"), None);
+        assert_eq!(display_url_of("https://gunwale.internal/settings/"), "gunwale://settings");
+        assert_eq!(display_url_of("https://gunwale.internal/bookmarks/?f=1"), "gunwale://bookmarks?f=1");
+        assert_eq!(display_url_of("https://example.com/a"), "https://example.com/a");
+    }
+
+    #[test]
+    fn serves_settings_page_with_mobile_shim_and_csp() {
+        let res = serve_path("https://gunwale.internal/settings/", "en").expect("settings page served");
+        assert_eq!(res.status, 200);
+        assert_eq!(res.content_type, "text/html; charset=utf-8");
+        let html = String::from_utf8_lossy(&res.body);
+        assert!(html.contains("/mobile/mobile.css"), "mobile.css must be linked");
+        assert!(html.contains("/mobile/ipc_shim.js"), "ipc_shim.js must be linked");
+        assert!(html.contains("viewport"), "mobile viewport meta must be present");
+        assert!(res.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("Content-Security-Policy") && v.contains("frame-ancestors 'none'")));
+        assert!(serve_path("https://gunwale.internal/mobile/mobile.css", "en").is_some());
+        assert!(serve_path("https://gunwale.internal/mobile/ipc_shim.js", "en").is_some());
+    }
+
+    #[test]
+    fn rejects_unknown_internal_host() {
+        assert!(serve_path("https://gunwale.internal/chrome/", "en").is_none());
+        assert!(serve_path("https://gunwale.internal/newtab/", "en").is_none());
+        assert!(serve_path("https://gunwale.internal/overlay/", "en").is_none());
+        assert!(serve_path("https://gunwale.internal/unknown/", "en").is_none());
+        assert!(serve_path("https://example.com/settings/", "en").is_none());
+    }
+
+    #[test]
+    fn serves_locale_js_and_quicklink_svgs() {
+        let i18n_res = serve_path("https://gunwale.internal/settings/i18n.js", "en").expect("i18n.js");
+        assert_eq!(i18n_res.status, 200);
+        assert!(i18n_res.content_type.contains("javascript"));
+        assert!(String::from_utf8_lossy(&i18n_res.body).contains("MB_I18N"));
+
+        let svg_res = serve_path("https://gunwale.internal/assets/ql/github.svg", "en").expect("github svg");
+        assert_eq!(svg_res.status, 200);
+        assert_eq!(svg_res.content_type, "image/svg+xml");
+        assert!(String::from_utf8_lossy(&svg_res.body).contains("<svg"));
+
+        let full_i18n = serve_path("https://gunwale.internal/i18n.js", "en").expect("root i18n.js");
+        let js = String::from_utf8_lossy(&full_i18n.body);
+        assert!(js.contains("settings"), "root /i18n.js must include settings strings, not just notFound");
+        assert!(js.contains("history"), "root /i18n.js must include history strings");
+        assert!(js.contains("Android System WebView"), "root /i18n.js must include about.engines.android");
+    }
+}

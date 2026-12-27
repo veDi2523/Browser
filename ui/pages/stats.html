@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="/assets/ship-mark.svg">
+  <title></title>
+  <link rel="stylesheet" href="/shared/tokens.css">
+  <link rel="stylesheet" href="/shared/motion.css">
+  <link rel="stylesheet" href="/shared/pages.css">
+  <link rel="stylesheet" href="/stats.css">
+  <script src="/i18n.js"></script>
+  <script src="/shared/common.js"></script>
+  <script src="/shared/lists.js"></script>
+  <script src="/stats.js" defer></script>
+</head>
+<body>
+  <main class="stats-shell">
+    <header class="stats-header">
+      <div>
+        <h1 data-i18n="stats.title"></h1>
+        <p class="stats-subtitle" data-i18n="stats.subtitle"></p>
+      </div>
+      <div class="segmented" id="stats-range-group" role="radiogroup">
+        <label><input type="radio" name="stats-range" value="today"><span data-i18n="stats.rangeToday"></span></label>
+        <label><input type="radio" name="stats-range" value="7d" checked><span data-i18n="stats.range7d"></span></label>
+        <label><input type="radio" name="stats-range" value="30d"><span data-i18n="stats.range30d"></span></label>
+        <label><input type="radio" name="stats-range" value="all"><span data-i18n="stats.rangeAll"></span></label>
+      </div>
+    </header>
+
+    <p class="stats-none" id="stats-none" data-i18n="stats.emptyPeriod" hidden></p>
+
+    <div id="stats-report" hidden>
+      <dl class="figures">
+        <div>
+          <dt data-i18n="stats.kpiBlocked"></dt>
+          <dd class="figure-value" id="kpi-blocked-val"></dd>
+          <dd class="figure-note" id="kpi-blocked-sub"></dd>
+        </div>
+        <div>
+          <dt data-i18n="stats.kpiMemory"></dt>
+          <dd class="figure-value" id="kpi-memory-val"></dd>
+          <dd class="figure-note" id="kpi-memory-sub"></dd>
+        </div>
+        <div>
+          <dt data-i18n="stats.kpiVisits"></dt>
+          <dd class="figure-value" id="kpi-visits-val"></dd>
+          <dd class="figure-note" id="kpi-visits-sub"></dd>
+        </div>
+        <div>
+          <dt data-i18n="stats.kpiDownloads"></dt>
+          <dd class="figure-value" id="kpi-downloads-val"></dd>
+          <dd class="figure-note" id="kpi-downloads-sub"></dd>
+        </div>
+      </dl>
+
+      <section class="report-section">
+        <h2 data-i18n="stats.dailyActivity"></h2>
+        <div class="report-cols" id="daily-chart" role="group" tabindex="0">
+        <figure class="daily" id="daily-visits">
+          <figcaption data-i18n="stats.pagesVisited"></figcaption>
+        </figure>
+        <figure class="daily" id="daily-blocked">
+          <figcaption data-i18n="stats.kpiBlocked"></figcaption>
+        </figure>
+        </div>
+      </section>
+
+      <section class="report-section">
+        <h2 data-i18n="stats.browsingTitle"></h2>
+        <div class="report-cols">
+          <div>
+            <h3 data-i18n="stats.topSites"></h3>
+            <ol class="rank" id="top-sites-list"></ol>
+          </div>
+          <div>
+            <h3 data-i18n="stats.timeOfDay"></h3>
+            <ul class="rank with-share" id="tod-list"></ul>
+            <h3 id="search-title"></h3>
+            <ul class="rank with-share" id="search-engines-list"></ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="report-section">
+        <h2 data-i18n="stats.privacyTitle"></h2>
+        <div class="report-cols">
+          <dl class="facts">
+            <div><dt data-i18n="stats.adsBlocked"></dt><dd id="priv-ads"></dd></div>
+            <div><dt data-i18n="stats.trackersBlocked"></dt><dd id="priv-trackers"></dd></div>
+            <div><dt data-i18n="stats.cosmeticHidden"></dt><dd id="priv-cosmetic"></dd></div>
+            <div><dt data-i18n="stats.paramsStripped"></dt><dd id="priv-params"></dd></div>
+            <div><dt data-i18n="stats.httpsUpgrades"></dt><dd id="priv-https"></dd></div>
+            <div><dt data-i18n="stats.dataSaved"></dt><dd id="priv-data"></dd></div>
+            <div><dt data-i18n="stats.timeSaved"></dt><dd id="priv-time"></dd></div>
+          </dl>
+          <div>
+            <h3 data-i18n="stats.topBlocked"></h3>
+            <ol class="rank" id="top-blocked-list"></ol>
+          </div>
+        </div>
+      </section>
+
+      <div class="report-cols report-section">
+        <section>
+          <h2 data-i18n="stats.perfTitle"></h2>
+          <dl class="facts">
+            <div><dt data-i18n="stats.tabsOpened"></dt><dd id="perf-tabs-opened"></dd></div>
+            <div><dt data-i18n="stats.tabsSlept"></dt><dd id="perf-tabs-slept"></dd></div>
+            <div><dt data-i18n="stats.peakTabs"></dt><dd id="perf-peak-tabs"></dd></div>
+            <div><dt data-i18n="stats.energyTime"></dt><dd id="perf-energy-time"></dd></div>
+            <div><dt data-i18n="stats.preloadHits"></dt><dd id="perf-preload-hits"></dd></div>
+            <div><dt data-i18n="stats.tabsNow"></dt><dd id="perf-live-ratio"></dd></div>
+            <div><dt data-i18n="stats.liveRustRam"></dt><dd id="perf-rust-ram"></dd></div>
+          </dl>
+        </section>
+        <section>
+          <h2 data-i18n="stats.downloadsTitle"></h2>
+          <dl class="facts">
+            <div><dt data-i18n="stats.dlFiles"></dt><dd id="dl-files"></dd></div>
+            <div><dt data-i18n="stats.dlVolume"></dt><dd id="dl-volume"></dd></div>
+            <div><dt data-i18n="stats.dlAvgSpeed"></dt><dd id="dl-avg-speed"></dd></div>
+            <div><dt data-i18n="stats.dlPeakSpeed"></dt><dd id="dl-peak-speed"></dd></div>
+            <div><dt data-i18n="stats.dlAccelerated"></dt><dd id="dl-accelerated"></dd></div>
+          </dl>
+          <div id="dl-types">
+            <h3 data-i18n="stats.dlCategories"></h3>
+            <ul class="rank with-share" id="dl-cat-list"></ul>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <footer class="stats-footer">
+      <p data-i18n="stats.footnote"></p>
+      <button type="button" class="btn danger" id="stats-reset-btn" data-i18n="stats.resetButton"></button>
+    </footer>
+  </main>
+
+  <div class="modal-backdrop mb-fade-enter" id="stats-reset-modal" hidden>
+    <div class="modal mb-modal-enter" id="stats-reset-dialog" role="dialog" aria-modal="true" aria-labelledby="stats-reset-title" aria-describedby="stats-reset-body">
+      <h2 id="stats-reset-title" data-i18n="stats.resetConfirmTitle"></h2>
+      <p class="modal-desc" id="stats-reset-body" data-i18n="stats.resetConfirmBody"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" id="stats-reset-cancel" data-i18n="stats.cancel"></button>
+        <button type="button" class="btn danger" id="stats-reset-confirm"></button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

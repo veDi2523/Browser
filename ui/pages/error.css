@@ -1,0 +1,87 @@
+/* Navigation error page only (loaded after pages.css, which has .open-page). */
+
+.open-page[data-category="cert"] .open-icon {
+  color: var(--warning);
+}
+
+.error-tips {
+  margin-top: 20px;
+  color: var(--text-secondary);
+}
+
+.error-tips p {
+  margin: 0;
+}
+
+.error-tips ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.error-link {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--accent-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.error-link:hover {
+  text-decoration: underline;
+}
+
+.error-proxy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 8px;
+  padding-left: 18px;
+}
+
+.error-diag {
+  margin-top: 32px;
+}
+
+.error-diag h2 {
+  font-size: var(--text-lg);
+}
+
+.error-diag ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.error-diag li {
+  display: flex;
+  gap: 8px;
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.error-diag li + li {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.error-diag .icon {
+  margin-top: 1px;
+}
+
+.error-diag .ok .icon {
+  color: var(--success);
+}
+
+.error-diag .fail .icon {
+  color: var(--danger);
+}
+
+.error-code {
+  margin: 24px 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
