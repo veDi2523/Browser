@@ -239,6 +239,8 @@ const TOKENS_CSS: Packed = packed!("ui/shared/tokens.css");
 const MOTION_CSS: Packed = packed!("ui/shared/motion.css");
 const COMMON_JS: Packed = packed!("ui/shared/common.js");
 const SHORTCUTS_JS: Packed = packed!("ui/shared/shortcuts.js");
+const MOBILE_CSS: Packed = packed!("ui/mobile/mobile.css");
+const MOBILE_IPC_SHIM_JS: Packed = packed!("ui/mobile/ipc_shim.js");
 const PAGES_CSS: Packed = packed!("ui/pages/pages.css");
 const HISTORY_HTML: Packed = packed!("ui/pages/history.html");
 const HISTORY_JS: Packed = packed!("ui/pages/history.js");
@@ -479,6 +481,202 @@ pub fn favicon_response(icon: Option<(String, Vec<u8>)>) -> Response<Cow<'static
         .unwrap_or_else(|_| Response::new(Cow::Borrowed(&b""[..])))
 }
 
+// ---------------------------------------------------------------------------
+// Android virtual origin (`https://gunwale.internal/<page>/`)
+// ---------------------------------------------------------------------------
+
+/// Virtual HTTPS origin used on Android so `WebViewClient.shouldInterceptRequest`
+/// provides full origin isolation, CSP, ES modules, and `addWebMessageListener`.
+pub const INTERNAL_ORIGIN: &str = "https://gunwale.internal";
+
+/// Engine-agnostic HTTP response returned to Android's `shouldInterceptRequest`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InternalResponse {
+    pub status: u16,
+    pub content_type: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// Convert a user-visible `gunwale://<page>[?query]` URL into its Android load URL
+/// (`https://gunwale.internal/<page>/[?query]`). Returns `None` for non-`gunwale://` URLs.
+pub fn load_url_of(display_url: &str) -> Option<String> {
+    let prefix = format!("{PROTOCOL_SCHEME}://");
+    let rest = display_url.strip_prefix(&prefix)?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = rest[..end].to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let tail = &rest[end..];
+    let tail = if tail.is_empty() || tail.starts_with(['?', '#']) {
+        format!("/{tail}")
+    } else {
+        tail.to_string()
+    };
+    Some(format!("{INTERNAL_ORIGIN}/{host}{tail}"))
+}
+
+/// Convert an Android load URL (`https://gunwale.internal/<page>/[?query]`) back to
+/// its user-visible `gunwale://<page>[?query]` URL. Leaves external URLs unchanged.
+pub fn display_url_of(load_url: &str) -> String {
+    let Some(rest) = load_url.strip_prefix(INTERNAL_ORIGIN) else {
+        return load_url.to_string();
+    };
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    if rest.is_empty() {
+        return format!("{PROTOCOL_SCHEME}://newtab");
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = &rest[..end];
+    let tail = &rest[end..];
+    if tail.is_empty() || tail == "/" || tail == "/index.html" {
+        format!("{PROTOCOL_SCHEME}://{host}")
+    } else if let Some(q) = tail.strip_prefix("/?") {
+        format!("{PROTOCOL_SCHEME}://{host}?{q}")
+    } else if let Some(f) = tail.strip_prefix("/#") {
+        format!("{PROTOCOL_SCHEME}://{host}#{f}")
+    } else {
+        format!("{PROTOCOL_SCHEME}://{host}{tail}")
+    }
+}
+
+/// Content Security Policy tailored for Android's `https://gunwale.internal` origin.
+pub fn mobile_csp() -> String {
+    format!(
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+img-src 'self' data: {INTERNAL_ORIGIN}; font-src 'self' data:; connect-src 'self'; \
+base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
+}
+
+fn inject_mobile_tags(html: Cow<'static, str>) -> String {
+    let tags = "<link rel=\"stylesheet\" href=\"/mobile/mobile.css\">\
+<script src=\"/mobile/ipc_shim.js\"></script>";
+    let s = html.into_owned();
+    if let Some(pos) = s.find("</head>") {
+        let mut out = String::with_capacity(s.len() + tags.len());
+        out.push_str(&s[..pos]);
+        out.push_str(tags);
+        out.push_str(&s[pos..]);
+        out
+    } else {
+        format!("{tags}{s}")
+    }
+}
+
+fn unique_page_asset(path: &str) -> Option<(InternalPage, &'static str)> {
+    match path {
+        "/settings.css" => Some((InternalPage::Settings, "/settings.css")),
+        "/settings.js" => Some((InternalPage::Settings, "/settings.js")),
+        "/settings-search.js" => Some((InternalPage::Settings, "/settings-search.js")),
+        "/history.js" => Some((InternalPage::History, "/history.js")),
+        "/bookmarks.js" => Some((InternalPage::Bookmarks, "/bookmarks.js")),
+        "/downloads.js" => Some((InternalPage::Downloads, "/downloads.js")),
+        "/about.js" => Some((InternalPage::About, "/about.js")),
+        "/https-warning.js" => Some((InternalPage::HttpsWarning, "/https-warning.js")),
+        "/welcome.css" => Some((InternalPage::Welcome, "/welcome.css")),
+        "/welcome.js" => Some((InternalPage::Welcome, "/welcome.js")),
+        "/passwords.js" => Some((InternalPage::Passwords, "/passwords.js")),
+        "/error.css" => Some((InternalPage::Error, "/error.css")),
+        "/error.js" => Some((InternalPage::Error, "/error.js")),
+        "/stats.css" => Some((InternalPage::Stats, "/stats.css")),
+        "/stats.js" => Some((InternalPage::Stats, "/stats.js")),
+        _ => None,
+    }
+}
+
+fn mobile_ok(mime: &str, body: Vec<u8>, is_html: bool, immutable: bool, sandbox_csp: bool) -> InternalResponse {
+    let mut headers = vec![
+        ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
+        ("Referrer-Policy".to_string(), "no-referrer".to_string()),
+    ];
+    if immutable {
+        headers.push(("Cache-Control".to_string(), "public, max-age=31536000, immutable".to_string()));
+    } else {
+        headers.push(("Cache-Control".to_string(), "no-store".to_string()));
+    }
+    if is_html {
+        headers.push(("Content-Security-Policy".to_string(), mobile_csp()));
+        headers.push(("X-Frame-Options".to_string(), "DENY".to_string()));
+    } else if sandbox_csp {
+        headers.push(("Content-Security-Policy".to_string(), FAVICON_CSP.to_string()));
+    }
+    InternalResponse {
+        status: 200,
+        content_type: mime.to_string(),
+        headers,
+        body,
+    }
+}
+
+/// Serve a request to `https://gunwale.internal/...` for Android's `shouldInterceptRequest`.
+/// Returns `None` for non-internal origins, desktop-only hosts (`chrome`, `overlay`, `newtab`),
+/// or unknown pages/assets.
+pub fn serve_path(url: &str, lang: &str) -> Option<InternalResponse> {
+    let rest = url.strip_prefix(INTERNAL_ORIGIN)?;
+    if !rest.is_empty() && !rest.starts_with('/') && !rest.starts_with('?') && !rest.starts_with('#') {
+        return None;
+    }
+    let raw_path = rest.split(['?', '#']).next().unwrap_or("/");
+    let clean_path = if raw_path.is_empty() { "/" } else { raw_path };
+    if clean_path.contains("..") {
+        return None;
+    }
+
+    // Mobile bridge & responsive stylesheet.
+    match clean_path {
+        "/mobile/mobile.css" => return Some(mobile_ok(CSS, MOBILE_CSS.text().into_owned().into_bytes(), false, false, false)),
+        "/mobile/ipc_shim.js" => return Some(mobile_ok(JS, MOBILE_IPC_SHIM_JS.text().into_owned().into_bytes(), false, false, false)),
+        _ => {}
+    }
+
+    // Immutable vector assets.
+    if let Some((bytes, mime, sandbox)) = static_asset(clean_path) {
+        return Some(mobile_ok(mime, bytes.to_vec(), false, true, sandbox));
+    }
+
+    // Shared CSS/JS assets.
+    if clean_path.starts_with("/shared/")
+        && let Some((body, mime)) = asset(None, clean_path, lang)
+    {
+        return Some(mobile_ok(mime, body.into_owned().into_bytes(), false, false, false));
+    }
+
+    // Root `/i18n.js` (serves full locale bundle for internal pages).
+    if clean_path == "/i18n.js" {
+        return Some(mobile_ok(JS, i18n::script_for_page(lang, None).into_bytes(), false, false, false));
+    }
+
+    // Root-relative page assets (e.g. `/settings.css`, `/settings.js`).
+    if let Some((page, rel)) = unique_page_asset(clean_path)
+        && let Some((body, mime)) = asset(Some(page), rel, lang)
+    {
+        return Some(mobile_ok(mime, body.into_owned().into_bytes(), false, false, false));
+    }
+
+    // Page-scoped routes: `/<host>`, `/<host>/`, `/<host>/index.html`, `/<host>/<asset>`.
+    let trimmed = clean_path.trim_start_matches('/');
+    let (host, sub) = match trimmed.split_once('/') {
+        Some((h, s)) => (h, format!("/{s}")),
+        None => (trimmed, "/".to_string()),
+    };
+    let page = InternalPage::from_host(host)?;
+    if !page.opens_in_tab() {
+        return None;
+    }
+    if sub == "/i18n.js" {
+        return Some(mobile_ok(JS, i18n::script_for_page(lang, Some(page)).into_bytes(), false, false, false));
+    }
+    let (body, mime) = asset(Some(page), &sub, lang)?;
+    if mime == HTML {
+        let injected = inject_mobile_tags(body);
+        Some(mobile_ok(HTML, injected.into_bytes(), true, false, false))
+    } else {
+        Some(mobile_ok(mime, body.into_owned().into_bytes(), false, false, false))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -701,5 +899,51 @@ mod tests {
                 assert!(body[i..tag_end].contains("src="), "inline <script> would be blocked by the CSP");
             }
         }
+    }
+
+    #[test]
+    fn maps_gunwale_scheme_to_internal_origin() {
+        assert_eq!(load_url_of("gunwale://settings").as_deref(), Some("https://gunwale.internal/settings/"));
+        assert_eq!(load_url_of("gunwale://history?q=foo").as_deref(), Some("https://gunwale.internal/history/?q=foo"));
+        assert_eq!(load_url_of("https://example.com/"), None);
+        assert_eq!(display_url_of("https://gunwale.internal/settings/"), "gunwale://settings");
+        assert_eq!(display_url_of("https://gunwale.internal/bookmarks/?f=1"), "gunwale://bookmarks?f=1");
+        assert_eq!(display_url_of("https://example.com/a"), "https://example.com/a");
+    }
+
+    #[test]
+    fn serves_settings_page_with_mobile_shim_and_csp() {
+        let res = serve_path("https://gunwale.internal/settings/", "en").expect("settings page served");
+        assert_eq!(res.status, 200);
+        assert_eq!(res.content_type, "text/html; charset=utf-8");
+        let html = String::from_utf8_lossy(&res.body);
+        assert!(html.contains("/mobile/mobile.css"), "mobile.css must be linked");
+        assert!(html.contains("/mobile/ipc_shim.js"), "ipc_shim.js must be linked");
+        assert!(html.contains("viewport"), "mobile viewport meta must be present");
+        assert!(res.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("Content-Security-Policy") && v.contains("frame-ancestors 'none'")));
+        assert!(serve_path("https://gunwale.internal/mobile/mobile.css", "en").is_some());
+        assert!(serve_path("https://gunwale.internal/mobile/ipc_shim.js", "en").is_some());
+    }
+
+    #[test]
+    fn rejects_unknown_internal_host() {
+        assert!(serve_path("https://gunwale.internal/chrome/", "en").is_none());
+        assert!(serve_path("https://gunwale.internal/newtab/", "en").is_none());
+        assert!(serve_path("https://gunwale.internal/overlay/", "en").is_none());
+        assert!(serve_path("https://gunwale.internal/unknown/", "en").is_none());
+        assert!(serve_path("https://example.com/settings/", "en").is_none());
+    }
+
+    #[test]
+    fn serves_locale_js_and_quicklink_svgs() {
+        let i18n_res = serve_path("https://gunwale.internal/settings/i18n.js", "en").expect("i18n.js");
+        assert_eq!(i18n_res.status, 200);
+        assert!(i18n_res.content_type.contains("javascript"));
+        assert!(String::from_utf8_lossy(&i18n_res.body).contains("MB_I18N"));
+
+        let svg_res = serve_path("https://gunwale.internal/assets/ql/github.svg", "en").expect("github svg");
+        assert_eq!(svg_res.status, 200);
+        assert_eq!(svg_res.content_type, "image/svg+xml");
+        assert!(String::from_utf8_lossy(&svg_res.body).contains("<svg"));
     }
 }

@@ -138,11 +138,13 @@ mod asset_minify {
         "ui/pages/stats.css",
         "ui/pages/welcome.css",
         "ui/pages/error.css",
+        "ui/mobile/mobile.css",
     ];
 
     const JS_FILES: &[&str] = &[
         "ui/shared/common.js",
         "ui/shared/shortcuts.js",
+        "ui/mobile/ipc_shim.js",
         "ui/pages/lists.js",
         "ui/pages/history.js",
         "ui/pages/bookmarks.js",
