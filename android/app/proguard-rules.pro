@@ -1,2 +1,3 @@
 -keep class com.gunwale.browser.NativeBridge { *; }
+-keep interface com.gunwale.browser.DownloadProgressCallback { *; }
 -keep class com.gunwale.browser.KeystoreVault { *; }

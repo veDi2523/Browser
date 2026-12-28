@@ -4,6 +4,12 @@ import androidx.annotation.Keep
 import org.json.JSONObject
 
 @Keep
+fun interface DownloadProgressCallback {
+    @Keep
+    fun onProgress(received: Long, total: Long)
+}
+
+@Keep
 object NativeBridge {
     init {
         System.loadLibrary("gunwale_core")
@@ -30,6 +36,17 @@ object NativeBridge {
     private external fun nativeServeInternal(url: String): Array<Any?>?
 
     @JvmStatic
+    private external fun nativeRunDownload(
+        downloadId: Long,
+        url: String,
+        destPath: String,
+        userAgent: String,
+        cookie: String,
+        accelerated: Boolean,
+        progressCb: Any
+    ): String
+
+    @JvmStatic
     private external fun nativeShutdown()
 
     fun init(initJson: String, keySealer: KeystoreVault): String =
@@ -54,6 +71,30 @@ object NativeBridge {
     }
 
     fun serveInternal(url: String): Array<Any?>? = nativeServeInternal(url)
+
+    fun runDownload(
+        downloadId: Long,
+        url: String,
+        destPath: String,
+        userAgent: String,
+        cookie: String,
+        accelerated: Boolean,
+        onProgress: (Long, Long) -> Unit
+    ): JSONObject {
+        val cb = DownloadProgressCallback { received, total -> onProgress(received, total) }
+        val raw = nativeRunDownload(downloadId, url, destPath, userAgent, cookie, accelerated, cb)
+        return runCatching { JSONObject(raw) }.getOrDefault(JSONObject().put("ok", false))
+    }
+
+    fun privacyHeadersMap(): Map<String, String> {
+        val obj = call("privacyHeaders")
+        val out = mutableMapOf<String, String>()
+        obj.keys().forEach { k ->
+            val v = obj.optString(k)
+            if (v.isNotEmpty()) out[k] = v
+        }
+        return out
+    }
 
     fun shutdown() = nativeShutdown()
 }

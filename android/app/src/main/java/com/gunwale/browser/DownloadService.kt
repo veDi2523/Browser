@@ -17,27 +17,25 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Foreground service (`dataSync`) executing downloads off the UI thread.
+ * Foreground service (`dataSync`) driving Gunwale's genuine multi-part Range
+ * Rust downloader (`downloader::run_blocking` over `ureq` + `rustls`).
  *
- * - Disables auto-redirects and strips `Cookie` across host changes.
- * - Stages temporary downloads under `filesDir/downloads_tmp` (never `cacheDir`).
- * - Publishes completed files to `MediaStore.Downloads` (API 29+) and removes
- *   orphaned `IS_PENDING` rows on failure.
+ * - Stages temporary files under `filesDir/downloads_tmp` (never `cacheDir`).
+ * - Publishes completed files to `MediaStore.Downloads` (API 29+) or public
+ *   `Downloads` (API 26–28) and removes orphaned `IS_PENDING` rows on failure.
  * - Omits SQLite `downloads` / stats writes when `isPrivate == true`.
- * - Interrupts worker threads and disconnects active sockets on API 35 `onTimeout`.
+ * - Cancels active Rust `DownloadControl` handles on API 35 `onTimeout`.
  */
 class DownloadService : Service() {
     companion object {
         private const val CHANNEL_ID = "gunwale_downloads"
         private const val NOTIF_ID_BASE = 2000
-        private const val MAX_REDIRECTS = 10
         private const val EXTRA_URL = "url"
         private const val EXTRA_FILE_NAME = "fileName"
         private const val EXTRA_MIME = "mime"
@@ -47,6 +45,7 @@ class DownloadService : Service() {
         private const val EXTRA_PRIVATE = "isPrivate"
 
         private val nextNotifId = AtomicInteger(NOTIF_ID_BASE)
+        private val nextDownloadId = AtomicLong(1L)
 
         fun enqueue(
             context: Context,
@@ -83,7 +82,7 @@ class DownloadService : Service() {
 
     private val executor = Executors.newFixedThreadPool(2)
     private val activeCount = AtomicInteger(0)
-    private val activeConnections = ConcurrentHashMap.newKeySet<HttpURLConnection>()
+    private val activeDownloadIds = ConcurrentHashMap.newKeySet<Long>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -121,48 +120,23 @@ class DownloadService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        activeConnections.forEach { runCatching { it.disconnect() } }
+        cancelAllActive()
         executor.shutdownNow()
         stopForeground(STOP_FOREGROUND_DETACH)
         stopSelf()
     }
 
     override fun onDestroy() {
-        activeConnections.forEach { runCatching { it.disconnect() } }
+        cancelAllActive()
         executor.shutdownNow()
         super.onDestroy()
     }
 
-    private fun openFollowingRedirects(
-        startUrl: String,
-        userAgent: String,
-        initialCookie: String
-    ): HttpURLConnection {
-        val startHost = runCatching { URL(startUrl).host.lowercase() }.getOrDefault("")
-        var current = URL(startUrl)
-        repeat(MAX_REDIRECTS) {
-            val sendCookie = if (current.host.lowercase() == startHost) initialCookie else ""
-            val conn = (current.openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                if (userAgent.isNotEmpty()) setRequestProperty("User-Agent", userAgent)
-                if (sendCookie.isNotEmpty()) setRequestProperty("Cookie", sendCookie)
-            }
-            activeConnections.add(conn)
-            conn.connect()
-            val code = conn.responseCode
-            if (code in 300..399) {
-                val loc = conn.getHeaderField("Location")
-                activeConnections.remove(conn)
-                conn.disconnect()
-                if (loc.isNullOrBlank()) throw IllegalStateException("redirect without Location")
-                current = URL(current, loc)
-            } else {
-                return conn
-            }
+    private fun cancelAllActive() {
+        activeDownloadIds.forEach { id ->
+            NativeBridge.call("cancelDownload", JSONObject().put("id", id))
         }
-        throw IllegalStateException("too many redirects")
+        activeDownloadIds.clear()
     }
 
     private fun runDownload(
@@ -177,7 +151,10 @@ class DownloadService : Service() {
     ) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val stageDir = File(filesDir, "downloads_tmp").apply { mkdirs() }
-        val tempFile = File(stageDir, "${System.currentTimeMillis()}-$fileName.gwpart")
+        val stagedDest = File(stageDir, "${System.currentTimeMillis()}-$fileName")
+        val dlId = nextDownloadId.getAndIncrement()
+        activeDownloadIds.add(dlId)
+
         var recordId = -1L
         if (!isPrivate) {
             recordId = NativeBridge.call(
@@ -185,48 +162,50 @@ class DownloadService : Service() {
                 JSONObject()
                     .put("tabId", tabId)
                     .put("url", rawUrl)
-                    .put("path", tempFile.absolutePath)
+                    .put("path", stagedDest.absolutePath)
                     .put("fileName", fileName)
             ).optLong("id", -1L)
         }
 
+        var lastUpdate = 0L
         var received = 0L
-        var total = -1L
+        var total = 0L
         var ok = false
         var finalUri: String? = null
-        var conn: HttpURLConnection? = null
         try {
-            conn = openFollowingRedirects(rawUrl, userAgent, cookie)
-            total = conn.contentLengthLong
-            val buf = ByteArray(64 * 1024)
-            var lastUpdate = 0L
-            conn.inputStream.use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    while (!Thread.currentThread().isInterrupted) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        received += n
-                        val now = System.currentTimeMillis()
-                        if (now - lastUpdate > 250) {
-                            lastUpdate = now
-                            nm.notify(notifId, buildNotification(fileName, received, total, false))
-                        }
-                    }
+            val res = NativeBridge.runDownload(
+                downloadId = dlId,
+                url = rawUrl,
+                destPath = stagedDest.absolutePath,
+                userAgent = userAgent,
+                cookie = cookie,
+                accelerated = true
+            ) { rec, tot ->
+                received = rec
+                total = tot
+                val now = System.currentTimeMillis()
+                if (now - lastUpdate > 250) {
+                    lastUpdate = now
+                    nm.notify(notifId, buildNotification(fileName, rec, tot, false))
                 }
             }
-            if (!Thread.currentThread().isInterrupted) {
-                finalUri = publishToDownloads(tempFile, fileName, mime)
+            received = res.optLong("received", received)
+            total = res.optLong("total", total)
+            val rustPath = res.optString("finalPath", stagedDest.absolutePath)
+            val completedFile = File(if (rustPath.isNotEmpty()) rustPath else stagedDest.absolutePath)
+            if (res.optBoolean("ok", false) && completedFile.exists()) {
+                finalUri = publishToDownloads(completedFile, fileName, mime)
                 ok = finalUri != null
+                if (completedFile != stagedDest) {
+                    runCatching { completedFile.delete() }
+                }
             }
         } catch (_: Throwable) {
             ok = false
         } finally {
-            conn?.let {
-                activeConnections.remove(it)
-                runCatching { it.disconnect() }
-            }
-            runCatching { tempFile.delete() }
+            activeDownloadIds.remove(dlId)
+            runCatching { stagedDest.delete() }
+            runCatching { File("${stagedDest.absolutePath}.gwpart").delete() }
         }
 
         if (!isPrivate && recordId >= 0) {

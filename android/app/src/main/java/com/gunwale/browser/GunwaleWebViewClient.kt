@@ -199,7 +199,12 @@ class GunwaleWebViewClient(
                     val target = decision.optString("redirectUrl")
                     if (target.isNotEmpty() && target != url) {
                         currentMainFrameUrl = target
-                        view?.loadUrl(target)
+                        if (target.startsWith("https://") || target.startsWith("http://")) {
+                            val hdrs = NativeBridge.privacyHeadersMap()
+                            if (hdrs.isNotEmpty()) view?.loadUrl(target, hdrs) else view?.loadUrl(target)
+                        } else {
+                            view?.loadUrl(target)
+                        }
                         return true
                     }
                 }

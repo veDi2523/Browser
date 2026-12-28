@@ -193,14 +193,18 @@ pub struct BrowserCore {
 
 impl BrowserCore {
     /// Initialize `BrowserCore` from Android directory paths and system signals.
-    pub fn new(init: CoreInit) -> Self {
+    /// Fails loudly if SQLite storage cannot be opened (never silently falls back
+    /// to an in-memory database).
+    pub fn try_new(init: CoreInit) -> Result<Self, String> {
         let files = PathBuf::from(&init.files_dir);
         let paths = Paths::from_dirs(files.join("config"), files.join("data"));
         let cache_dir = PathBuf::from(&init.cache_dir);
         let downloads_dir = PathBuf::from(&init.downloads_dir);
 
-        let _ = owner_only::create_dir(&paths.config_dir);
-        let _ = owner_only::create_dir(&paths.data_dir);
+        owner_only::create_dir(&paths.config_dir)
+            .map_err(|e| format!("failed to create config dir: {e}"))?;
+        owner_only::create_dir(&paths.data_dir)
+            .map_err(|e| format!("failed to create data dir: {e}"))?;
         let _ = owner_only::create_dir(&cache_dir);
 
         let mut cfg: Config = config::load_json_or_default(&paths.config_file());
@@ -215,8 +219,7 @@ impl BrowserCore {
         let db_path = paths.storage_file();
         let _ = owner_only::prepare_file(&db_path);
         let store = Store::open(&db_path)
-            .or_else(|_| Store::open_in_memory())
-            .expect("SQLite store initialization failed");
+            .map_err(|e| format!("failed to open SQLite store at {}: {e}", db_path.display()))?;
 
         let power_status = PowerStatus {
             has_battery: init.battery_level >= 0,
@@ -262,7 +265,7 @@ impl BrowserCore {
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0x5a5a_1234);
 
-        Self {
+        Ok(Self {
             paths,
             cache_dir,
             downloads_dir,
@@ -287,7 +290,11 @@ impl BrowserCore {
             power_save_mode: init.power_save,
             dark_mode: init.dark_mode,
             session_seed: seed,
-        }
+        })
+    }
+
+    pub fn new(init: CoreInit) -> Self {
+        Self::try_new(init).expect("BrowserCore initialization failed")
     }
 
     fn now_instant(&self) -> Instant {
@@ -483,6 +490,11 @@ impl BrowserCore {
             map.insert("DNT".to_string(), json!("1"));
         }
         Value::Object(map)
+    }
+
+    /// JSON string of `Sec-GPC` / `DNT` headers for Kotlin tab restore & redirect loads.
+    pub fn privacy_headers_json(&self) -> String {
+        self.privacy_request_headers().to_string()
     }
 
     /// Mark a page navigation started.
@@ -1264,6 +1276,61 @@ impl BrowserCore {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Active multi-part download control registry (pause / resume / cancel)
+// ---------------------------------------------------------------------------
+
+static DOWNLOAD_CONTROLS: std::sync::OnceLock<
+    std::sync::Mutex<HashMap<u64, crate::downloader::DownloadControl>>,
+> = std::sync::OnceLock::new();
+
+fn download_controls(
+) -> &'static std::sync::Mutex<HashMap<u64, crate::downloader::DownloadControl>> {
+    DOWNLOAD_CONTROLS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+pub fn register_download_control(id: u64, control: crate::downloader::DownloadControl) {
+    if let Ok(mut map) = download_controls().lock() {
+        map.insert(id, control);
+    }
+}
+
+pub fn remove_download_control(id: u64) {
+    if let Ok(mut map) = download_controls().lock() {
+        map.remove(&id);
+    }
+}
+
+pub fn pause_download(id: u64) -> bool {
+    if let Ok(map) = download_controls().lock()
+        && let Some(ctrl) = map.get(&id)
+    {
+        ctrl.pause();
+        return true;
+    }
+    false
+}
+
+pub fn resume_download(id: u64) -> bool {
+    if let Ok(map) = download_controls().lock()
+        && let Some(ctrl) = map.get(&id)
+    {
+        ctrl.resume();
+        return true;
+    }
+    false
+}
+
+pub fn cancel_download(id: u64) -> bool {
+    if let Ok(mut map) = download_controls().lock()
+        && let Some(ctrl) = map.remove(&id)
+    {
+        ctrl.cancel();
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1567,5 +1634,50 @@ mod tests {
             protocol::display_url_of("https://gunwale.internal.evil.com/foo"),
             "https://gunwale.internal.evil.com/foo"
         );
+    }
+
+    #[test]
+    fn try_new_returns_err_when_storage_path_is_unwritable_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = dir.path().join("files");
+        let db_blocker = files.join("data").join(config::STORAGE_FILE);
+        std::fs::create_dir_all(&db_blocker).unwrap();
+        let res = BrowserCore::try_new(CoreInit {
+            files_dir: files.to_string_lossy().into_owned(),
+            cache_dir: dir.path().join("cache").to_string_lossy().into_owned(),
+            downloads_dir: dir.path().join("downloads").to_string_lossy().into_owned(),
+            system_locale: "en".into(),
+            dark_mode: true,
+            battery_level: 80,
+            charging: true,
+            power_save: false,
+        });
+        assert!(res.is_err(), "try_new must fail instead of silently using an in-memory SQLite DB");
+    }
+
+    #[test]
+    fn privacy_headers_json_reflects_gpc_and_dnt_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = test_core(dir.path());
+        core.config.privacy.global_privacy_control = true;
+        core.config.privacy.do_not_track = true;
+        let headers: Value = serde_json::from_str(&core.privacy_headers_json()).unwrap();
+        assert_eq!(headers["Sec-GPC"], "1");
+        assert_eq!(headers["DNT"], "1");
+
+        core.config.privacy.global_privacy_control = false;
+        core.config.privacy.do_not_track = false;
+        let headers_off: Value = serde_json::from_str(&core.privacy_headers_json()).unwrap();
+        assert!(headers_off.as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn downloader_control_registry_pauses_resumes_and_cancels() {
+        let ctrl = crate::downloader::DownloadControl::new();
+        register_download_control(42, ctrl.clone());
+        assert!(pause_download(42));
+        assert!(resume_download(42));
+        assert!(cancel_download(42));
+        assert!(!cancel_download(42), "removed control must return false");
     }
 }

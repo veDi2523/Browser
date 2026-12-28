@@ -67,10 +67,33 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* Degrades gracefully if denied; download still proceeds. */ }
 
+    private val storagePermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pending = pendingLegacyDownload
+        pendingLegacyDownload = null
+        if (granted && pending != null) {
+            pending()
+        } else if (!granted) {
+            Toast.makeText(this, "Storage permission is required to save downloads on Android 8–9.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private var pendingLegacyDownload: (() -> Unit)? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val app = application as GunwaleApp
+        app.storageError?.let { err ->
+            AlertDialog.Builder(this)
+                .setTitle("Storage Error")
+                .setMessage("Gunwale could not open its local database:\n$err")
+                .setPositiveButton("Close") { _, _ -> finish() }
+                .setCancelable(false)
+                .show()
+            return
+        }
         app.onLowMemoryCallback = { runOnUiThread { tabManager.evaluateSleep(lowMemory = true) } }
 
         tabManager = TabWebViewManager(
@@ -168,8 +191,12 @@ class MainActivity : AppCompatActivity() {
         val bg = runCatching { Color.parseColor(tokens.optString("bg", "#0D0F12")) }.getOrDefault(Color.parseColor("#0D0F12"))
         val dark = tokens.optBoolean("dark", true)
         rootLayout.setBackgroundColor(bg)
-        window.statusBarColor = bg
-        window.navigationBarColor = bg
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            @Suppress("DEPRECATION")
+            window.statusBarColor = bg
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = bg
+        }
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = !dark
             isAppearanceLightNavigationBars = !dark
@@ -518,18 +545,32 @@ class MainActivity : AppCompatActivity() {
         } else {
             CookieManager.getInstance().getCookie(url)
         }
+        val startFn = {
+            DownloadService.enqueue(this, tabId, isPrivate, url, fileName, mime, userAgent, cookie)
+            if (!isPrivate) {
+                Toast.makeText(this, "Downloading $fileName…", Toast.LENGTH_SHORT).show()
+            }
+        }
         if (isPrivate) {
             AlertDialog.Builder(this)
                 .setTitle("Download in Private Mode")
                 .setMessage("\"$fileName\" will remain saved on your device even after you close private tabs. Gunwale will not log it in Downloads history or stats.")
-                .setPositiveButton("Download") { _, _ ->
-                    DownloadService.enqueue(this, tabId, true, url, fileName, mime, userAgent, cookie)
-                }
+                .setPositiveButton("Download") { _, _ -> runWithStoragePermission(startFn) }
                 .setNegativeButton("Cancel", null)
                 .show()
         } else {
-            DownloadService.enqueue(this, tabId, false, url, fileName, mime, userAgent, cookie)
-            Toast.makeText(this, "Downloading $fileName…", Toast.LENGTH_SHORT).show()
+            runWithStoragePermission(startFn)
+        }
+    }
+
+    private fun runWithStoragePermission(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingLegacyDownload = action
+            storagePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            action()
         }
     }
 

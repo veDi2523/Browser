@@ -105,7 +105,10 @@ pub extern "system" fn Java_com_gunwale_browser_NativeBridge_nativeInit(
             Ok(i) => i,
             Err(e) => return json!({"ok": false, "error": format!("bad init json: {e}")}).to_string(),
         };
-        let core = BrowserCore::new(init);
+        let core = match BrowserCore::try_new(init) {
+            Ok(c) => c,
+            Err(e) => return json!({"ok": false, "error": e}).to_string(),
+        };
         let snap = json!({
             "ok": true,
             "tabs": serde_json::from_str::<Value>(&core.list_tabs_json()).unwrap_or(Value::Null),
@@ -262,6 +265,19 @@ fn dispatch_action(core: &mut BrowserCore, action: &str, p: &Value) -> String {
             let page = p.get("page").and_then(Value::as_str).unwrap_or("");
             json!({"url": BrowserCore::internal_url_for(page)}).to_string()
         }
+        "privacyHeaders" => core.privacy_headers_json(),
+        "pauseDownload" => {
+            let id = p.get("id").and_then(Value::as_u64).unwrap_or(0);
+            json!({"ok": crate::core::pause_download(id)}).to_string()
+        }
+        "resumeDownload" => {
+            let id = p.get("id").and_then(Value::as_u64).unwrap_or(0);
+            json!({"ok": crate::core::resume_download(id)}).to_string()
+        }
+        "cancelDownload" => {
+            let id = p.get("id").and_then(Value::as_u64).unwrap_or(0);
+            json!({"ok": crate::core::cancel_download(id)}).to_string()
+        }
         "saveSession" => {
             core.save_session();
             core.flush_stats();
@@ -341,4 +357,109 @@ pub extern "system" fn Java_com_gunwale_browser_NativeBridge_nativeShutdown(
             guard.flush_stats();
         }
     }));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_gunwale_browser_NativeBridge_nativeRunDownload(
+    mut env: JNIEnv,
+    _cls: JClass,
+    download_id: jlong,
+    url: JString,
+    dest_path: JString,
+    user_agent: JString,
+    cookie: JString,
+    accelerated: jboolean,
+    progress_cb: JObject,
+) -> jstring {
+    let id = download_id.max(0) as u64;
+    let url_s = get_string(&mut env, &url);
+    let dest_s = get_string(&mut env, &dest_path);
+    let ua_s = get_string(&mut env, &user_agent);
+    let cookie_s = get_string(&mut env, &cookie);
+
+    let vm_cb = if !progress_cb.is_null() {
+        env.get_java_vm()
+            .ok()
+            .zip(env.new_global_ref(&progress_cb).ok())
+    } else {
+        None
+    };
+
+    let out = catch_unwind(AssertUnwindSafe(|| {
+        let mut req = crate::downloader::DownloadRequest::new(
+            id,
+            url_s,
+            std::path::PathBuf::from(dest_s),
+            accelerated != 0,
+            crate::config::DownloadAccelConnections::Auto,
+        );
+        if !ua_s.is_empty() {
+            req.user_agent = Some(ua_s);
+        }
+        if !cookie_s.is_empty() {
+            req.cookies = Some(cookie_s);
+        }
+
+        let control = crate::downloader::DownloadControl::new();
+        crate::core::register_download_control(id, control.clone());
+
+        let result_cell = std::sync::Arc::new(std::sync::Mutex::new(
+            json!({"ok": false, "cancelled": false, "received": 0, "total": 0}),
+        ));
+        let last_received = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let cb_vm = std::sync::Arc::new(vm_cb);
+
+        let r_cb = std::sync::Arc::clone(&result_cell);
+        let lr_cb = std::sync::Arc::clone(&last_received);
+        let vm_for_cb = std::sync::Arc::clone(&cb_vm);
+
+        crate::downloader::run_blocking(req, control, move |ev| match ev {
+            crate::downloader::DownloaderEvent::Progress { received, total, .. } => {
+                lr_cb.store(received, std::sync::atomic::Ordering::Relaxed);
+                if let Some((ref vm, ref gref)) = *vm_for_cb
+                    && let Ok(mut cb_env) = vm.attach_current_thread()
+                {
+                    let total_i = total.unwrap_or(0) as jlong;
+                    let _ = cb_env.call_method(
+                        gref.as_obj(),
+                        "onProgress",
+                        "(JJ)V",
+                        &[JValue::Long(received as jlong), JValue::Long(total_i)],
+                    );
+                    let _ = cb_env.exception_clear();
+                }
+            }
+            crate::downloader::DownloaderEvent::Finished {
+                success,
+                cancelled,
+                final_path,
+                total,
+                error,
+                ..
+            } => {
+                let rec = lr_cb.load(std::sync::atomic::Ordering::Relaxed);
+                if let Ok(mut r) = r_cb.lock() {
+                    *r = json!({
+                        "ok": success,
+                        "cancelled": cancelled,
+                        "finalPath": final_path.map(|p| p.to_string_lossy().into_owned()),
+                        "received": rec,
+                        "total": total.unwrap_or(rec),
+                        "error": error,
+                    });
+                }
+            }
+        });
+
+        crate::core::remove_download_control(id);
+        result_cell
+            .lock()
+            .map(|r| r.to_string())
+            .unwrap_or_else(|_| json!({"ok": false, "error": "lock poisoned"}).to_string())
+    }))
+    .unwrap_or_else(|_| {
+        crate::core::remove_download_control(id);
+        json!({"ok": false, "error": "panic during nativeRunDownload"}).to_string()
+    });
+    make_jstring(&mut env, &out)
 }

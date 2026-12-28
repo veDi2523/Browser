@@ -87,7 +87,13 @@ class TabWebViewManager(
         if (bundle != null && !bundle.isEmpty) {
             wv.restoreState(bundle)
         } else if (!initialUrl.isNullOrBlank() && initialUrl != "gunwale://newtab") {
-            wv.loadUrl(toLoadUrl(initialUrl))
+            val target = toLoadUrl(initialUrl)
+            if (!InternalIpcBridge.isInternalOriginUrl(target) && (target.startsWith("https://") || target.startsWith("http://"))) {
+                val hdrs = NativeBridge.privacyHeadersMap()
+                if (hdrs.isNotEmpty()) wv.loadUrl(target, hdrs) else wv.loadUrl(target)
+            } else {
+                wv.loadUrl(target)
+            }
         }
         return wv
     }
@@ -207,7 +213,7 @@ class TabWebViewManager(
         }
         val audioJs = """
             (function(){
-              if (window.__gwAudioInit) return;
+              if (window.top !== window || window.__gwAudioInit) return;
               window.__gwAudioInit = true;
               var tok = '$token';
               function report(){
@@ -359,6 +365,8 @@ class TabWebViewManager(
         fun setPlaying(token: String, playing: Boolean) {
             if (token != expectedToken) return
             handler.post {
+                val url = webViews[tabId]?.url.orEmpty()
+                if (InternalIpcBridge.isInternalOriginUrl(url)) return@post
                 val prev = tabAudio[tabId] == true
                 if (prev != playing) {
                     tabAudio[tabId] = playing

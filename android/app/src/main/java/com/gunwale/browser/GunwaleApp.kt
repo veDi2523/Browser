@@ -12,6 +12,9 @@ class GunwaleApp : Application() {
     var initialSnapshot: JSONObject = JSONObject()
         private set
 
+    var storageError: String? = null
+        private set
+
     var onLowMemoryCallback: (() -> Unit)? = null
 
     override fun onCreate() {
@@ -30,14 +33,20 @@ class GunwaleApp : Application() {
             put("charging", battery.charging)
             put("powerSave", battery.powerSave)
         }
-        initialSnapshot = runCatching {
+        val res = runCatching {
             JSONObject(NativeBridge.init(initJson.toString(), keySealer))
-        }.getOrDefault(JSONObject())
+        }.getOrElse { e ->
+            JSONObject().put("ok", false).put("error", e.message ?: "native init failed")
+        }
+        initialSnapshot = res
+        if (!res.optBoolean("ok", false)) {
+            storageError = res.optString("error", "Failed to initialize browser storage")
+        }
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
             onLowMemoryCallback?.invoke()
         }
     }

@@ -79,14 +79,14 @@ pub fn channel_name() -> &'static str {
     channel_name_for(APP_VERSION)
 }
 
-/// GitHub repository owner (used by the lightweight update checker and links).
-pub const REPO_OWNER: &str = "Hansolox80";
+/// GitHub repository owner (used by links).
+pub const REPO_OWNER: &str = "veDi2523";
 
-/// GitHub repository name (used by the lightweight update checker and links).
-pub const REPO_NAME: &str = "gunwale";
+/// GitHub repository name (used by links).
+pub const REPO_NAME: &str = "Browser";
 
 /// Source repository URL.
-pub const REPOSITORY_URL: &str = "https://github.com/Hansolox80/gunwale";
+pub const REPOSITORY_URL: &str = "https://github.com/veDi2523/Browser";
 
 /// GitHub Releases API endpoint for checking the latest version.
 pub fn releases_api_url() -> String {
