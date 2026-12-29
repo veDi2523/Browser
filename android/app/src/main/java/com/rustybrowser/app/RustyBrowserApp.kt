@@ -1,11 +1,11 @@
-package com.gunwale.browser
+package com.rustybrowser.app
 
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.os.Environment
 import org.json.JSONObject
 
-class GunwaleApp : Application() {
+class RustyBrowserApp : Application() {
     lateinit var keySealer: KeystoreVault
         private set
 
@@ -28,7 +28,7 @@ class GunwaleApp : Application() {
             put("cacheDir", cacheDir.absolutePath)
             put("downloadsDir", downloadsDir)
             put("systemLocale", resources.configuration.locales[0]?.toLanguageTag() ?: "en")
-            put("darkMode", SystemSignals.isDarkMode(this@GunwaleApp))
+            put("darkMode", SystemSignals.isDarkMode(this@RustyBrowserApp))
             put("batteryLevel", battery.level)
             put("charging", battery.charging)
             put("powerSave", battery.powerSave)

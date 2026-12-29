@@ -1,6 +1,6 @@
 //! Internal `scheme://` protocol: serves the embedded UI (top bar and internal
 //! pages) straight from the binary, and converts between the URL users see
-//! (`gunwale://settings`) and the URL each engine actually loads.
+//! (`rustybrowser://settings`) and the URL each engine actually loads.
 //!
 //! WebView2 (Windows) exposes custom schemes as `https://<scheme>.<host>/`, so
 //! on Windows the load URL differs from the display URL. Everything else in the
@@ -92,7 +92,7 @@ impl InternalPage {
         Self::ALL.into_iter().find(|p| p.host().eq_ignore_ascii_case(host))
     }
 
-    /// `gunwale://settings` style URL shown to the user.
+    /// `rustybrowser://settings` style URL shown to the user.
     pub fn display_url(self) -> String {
         format!("{PROTOCOL_SCHEME}://{}", self.host())
     }
@@ -136,7 +136,7 @@ fn host_of_web_form(rest: &str) -> Option<String> {
 }
 
 /// Parse either URL form into `(host, path-with-query)`.
-/// Accepts `gunwale://host/path` and the WebView2 form `http(s)://gunwale.host/path`, the second
+/// Accepts `rustybrowser://host/path` and the WebView2 form `http(s)://rustybrowser.host/path`, the second
 /// one only for the hosts that [`load_url_for`] writes.
 fn split_internal(url: &str) -> Option<(String, String)> {
     let lower = url.to_ascii_lowercase();
@@ -482,12 +482,12 @@ pub fn favicon_response(icon: Option<(String, Vec<u8>)>) -> Response<Cow<'static
 }
 
 // ---------------------------------------------------------------------------
-// Android virtual origin (`https://gunwale.internal/<page>/`)
+// Android virtual origin (`https://rustybrowser.internal/<page>/`)
 // ---------------------------------------------------------------------------
 
 /// Virtual HTTPS origin used on Android so `WebViewClient.shouldInterceptRequest`
 /// provides full origin isolation, CSP, ES modules, and `addWebMessageListener`.
-pub const INTERNAL_ORIGIN: &str = "https://gunwale.internal";
+pub const INTERNAL_ORIGIN: &str = "https://rustybrowser.internal";
 
 /// Engine-agnostic HTTP response returned to Android's `shouldInterceptRequest`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -498,8 +498,8 @@ pub struct InternalResponse {
     pub body: Vec<u8>,
 }
 
-/// Convert a user-visible `gunwale://<page>[?query]` URL into its Android load URL
-/// (`https://gunwale.internal/<page>/[?query]`). Returns `None` for non-`gunwale://` URLs.
+/// Convert a user-visible `rustybrowser://<page>[?query]` URL into its Android load URL
+/// (`https://rustybrowser.internal/<page>/[?query]`). Returns `None` for non-`rustybrowser://` URLs.
 pub fn load_url_of(display_url: &str) -> Option<String> {
     let prefix = format!("{PROTOCOL_SCHEME}://");
     let rest = display_url.strip_prefix(&prefix)?;
@@ -517,8 +517,8 @@ pub fn load_url_of(display_url: &str) -> Option<String> {
     Some(format!("{INTERNAL_ORIGIN}/{host}{tail}"))
 }
 
-/// True only when `url` is strictly on the `https://gunwale.internal` origin
-/// (followed by EOF, `/`, `?`, or `#`), never `https://gunwale.internal.evil.com/`.
+/// True only when `url` is strictly on the `https://rustybrowser.internal` origin
+/// (followed by EOF, `/`, `?`, or `#`), never `https://rustybrowser.internal.evil.com/`.
 pub fn is_internal_origin_url(url: &str) -> bool {
     let Some(rest) = url.strip_prefix(INTERNAL_ORIGIN) else {
         return false;
@@ -526,8 +526,8 @@ pub fn is_internal_origin_url(url: &str) -> bool {
     rest.is_empty() || rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#')
 }
 
-/// Convert an Android load URL (`https://gunwale.internal/<page>/[?query]`) back to
-/// its user-visible `gunwale://<page>[?query]` URL. Leaves external URLs unchanged.
+/// Convert an Android load URL (`https://rustybrowser.internal/<page>/[?query]`) back to
+/// its user-visible `rustybrowser://<page>[?query]` URL. Leaves external URLs unchanged.
 pub fn display_url_of(load_url: &str) -> String {
     if !is_internal_origin_url(load_url) {
         return load_url.to_string();
@@ -551,7 +551,7 @@ pub fn display_url_of(load_url: &str) -> String {
     }
 }
 
-/// Content Security Policy tailored for Android's `https://gunwale.internal` origin.
+/// Content Security Policy tailored for Android's `https://rustybrowser.internal` origin.
 pub fn mobile_csp() -> String {
     format!(
         "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
@@ -620,7 +620,7 @@ fn mobile_ok(mime: &str, body: Vec<u8>, is_html: bool, immutable: bool, sandbox_
     }
 }
 
-/// Serve a request to `https://gunwale.internal/...` for Android's `shouldInterceptRequest`.
+/// Serve a request to `https://rustybrowser.internal/...` for Android's `shouldInterceptRequest`.
 /// Returns `None` for non-internal origins, desktop-only hosts (`chrome`, `overlay`, `newtab`),
 /// or unknown pages/assets.
 pub fn serve_path(url: &str, lang: &str) -> Option<InternalResponse> {
@@ -912,18 +912,18 @@ mod tests {
     }
 
     #[test]
-    fn maps_gunwale_scheme_to_internal_origin() {
-        assert_eq!(load_url_of("gunwale://settings").as_deref(), Some("https://gunwale.internal/settings/"));
-        assert_eq!(load_url_of("gunwale://history?q=foo").as_deref(), Some("https://gunwale.internal/history/?q=foo"));
+    fn maps_rustybrowser_scheme_to_internal_origin() {
+        assert_eq!(load_url_of("rustybrowser://settings").as_deref(), Some("https://rustybrowser.internal/settings/"));
+        assert_eq!(load_url_of("rustybrowser://history?q=foo").as_deref(), Some("https://rustybrowser.internal/history/?q=foo"));
         assert_eq!(load_url_of("https://example.com/"), None);
-        assert_eq!(display_url_of("https://gunwale.internal/settings/"), "gunwale://settings");
-        assert_eq!(display_url_of("https://gunwale.internal/bookmarks/?f=1"), "gunwale://bookmarks?f=1");
+        assert_eq!(display_url_of("https://rustybrowser.internal/settings/"), "rustybrowser://settings");
+        assert_eq!(display_url_of("https://rustybrowser.internal/bookmarks/?f=1"), "rustybrowser://bookmarks?f=1");
         assert_eq!(display_url_of("https://example.com/a"), "https://example.com/a");
     }
 
     #[test]
     fn serves_settings_page_with_mobile_shim_and_csp() {
-        let res = serve_path("https://gunwale.internal/settings/", "en").expect("settings page served");
+        let res = serve_path("https://rustybrowser.internal/settings/", "en").expect("settings page served");
         assert_eq!(res.status, 200);
         assert_eq!(res.content_type, "text/html; charset=utf-8");
         let html = String::from_utf8_lossy(&res.body);
@@ -931,32 +931,32 @@ mod tests {
         assert!(html.contains("/mobile/ipc_shim.js"), "ipc_shim.js must be linked");
         assert!(html.contains("viewport"), "mobile viewport meta must be present");
         assert!(res.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("Content-Security-Policy") && v.contains("frame-ancestors 'none'")));
-        assert!(serve_path("https://gunwale.internal/mobile/mobile.css", "en").is_some());
-        assert!(serve_path("https://gunwale.internal/mobile/ipc_shim.js", "en").is_some());
+        assert!(serve_path("https://rustybrowser.internal/mobile/mobile.css", "en").is_some());
+        assert!(serve_path("https://rustybrowser.internal/mobile/ipc_shim.js", "en").is_some());
     }
 
     #[test]
     fn rejects_unknown_internal_host() {
-        assert!(serve_path("https://gunwale.internal/chrome/", "en").is_none());
-        assert!(serve_path("https://gunwale.internal/newtab/", "en").is_none());
-        assert!(serve_path("https://gunwale.internal/overlay/", "en").is_none());
-        assert!(serve_path("https://gunwale.internal/unknown/", "en").is_none());
+        assert!(serve_path("https://rustybrowser.internal/chrome/", "en").is_none());
+        assert!(serve_path("https://rustybrowser.internal/newtab/", "en").is_none());
+        assert!(serve_path("https://rustybrowser.internal/overlay/", "en").is_none());
+        assert!(serve_path("https://rustybrowser.internal/unknown/", "en").is_none());
         assert!(serve_path("https://example.com/settings/", "en").is_none());
     }
 
     #[test]
     fn serves_locale_js_and_quicklink_svgs() {
-        let i18n_res = serve_path("https://gunwale.internal/settings/i18n.js", "en").expect("i18n.js");
+        let i18n_res = serve_path("https://rustybrowser.internal/settings/i18n.js", "en").expect("i18n.js");
         assert_eq!(i18n_res.status, 200);
         assert!(i18n_res.content_type.contains("javascript"));
         assert!(String::from_utf8_lossy(&i18n_res.body).contains("MB_I18N"));
 
-        let svg_res = serve_path("https://gunwale.internal/assets/ql/github.svg", "en").expect("github svg");
+        let svg_res = serve_path("https://rustybrowser.internal/assets/ql/github.svg", "en").expect("github svg");
         assert_eq!(svg_res.status, 200);
         assert_eq!(svg_res.content_type, "image/svg+xml");
         assert!(String::from_utf8_lossy(&svg_res.body).contains("<svg"));
 
-        let full_i18n = serve_path("https://gunwale.internal/i18n.js", "en").expect("root i18n.js");
+        let full_i18n = serve_path("https://rustybrowser.internal/i18n.js", "en").expect("root i18n.js");
         let js = String::from_utf8_lossy(&full_i18n.body);
         assert!(js.contains("settings"), "root /i18n.js must include settings strings, not just notFound");
         assert!(js.contains("history"), "root /i18n.js must include history strings");

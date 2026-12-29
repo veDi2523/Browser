@@ -1,4 +1,4 @@
-package com.gunwale.browser
+package com.rustybrowser.app
 
 import android.webkit.WebView
 import androidx.webkit.WebViewCompat
@@ -6,17 +6,17 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 
 /**
- * Origin-scoped IPC bridge for Gunwale internal pages (`https://gunwale.internal`).
+ * Origin-scoped IPC bridge for rustyBrowser internal pages (`https://rustybrowser.internal`).
  *
  * Uses `WebViewCompat.addWebMessageListener` (WebView 81+) restricted strictly to
- * `https://gunwale.internal` AND `isMainFrame == true`. Never attaches a global
+ * `https://rustybrowser.internal` AND `isMainFrame == true`. Never attaches a global
  * `@JavascriptInterface` to external web pages.
  */
 object InternalIpcBridge {
-    const val INTERNAL_ORIGIN = "https://gunwale.internal"
-    private const val JS_OBJ_NAME = "__gunwaleIpc"
+    const val INTERNAL_ORIGIN = "https://rustybrowser.internal"
+    private const val JS_OBJ_NAME = "__rustyBrowserIpc"
 
-    /** True only when `url` is strictly on `https://gunwale.internal` (with delimiter). */
+    /** True only when `url` is strictly on `https://rustybrowser.internal` (with delimiter). */
     fun isInternalOriginUrl(url: String): Boolean {
         if (!url.startsWith(INTERNAL_ORIGIN)) return false
         if (url.length == INTERNAL_ORIGIN.length) return true
@@ -52,7 +52,7 @@ object InternalIpcBridge {
             }
             val response = NativeBridge.call("ipc", payload)
             onAction(response)
-            // Always send the reply back to `window.__gunwaleIpc` -> `window.mbReceive(msg)`.
+            // Always send the reply back to `window.__rustyBrowserIpc` -> `window.mbReceive(msg)`.
             runCatching { replyProxy.postMessage(response.toString()) }
         }
         return true

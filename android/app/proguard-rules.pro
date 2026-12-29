@@ -1,3 +1,3 @@
--keep class com.gunwale.browser.NativeBridge { *; }
--keep interface com.gunwale.browser.DownloadProgressCallback { *; }
--keep class com.gunwale.browser.KeystoreVault { *; }
+-keep class com.rustybrowser.app.NativeBridge { *; }
+-keep interface com.rustybrowser.app.DownloadProgressCallback { *; }
+-keep class com.rustybrowser.app.KeystoreVault { *; }

@@ -1,4 +1,4 @@
-package com.gunwale.browser
+package com.rustybrowser.app
 
 import android.content.Context
 import android.content.Intent

@@ -1,7 +1,7 @@
 "use strict";
 (function () {
   function bindReceiver() {
-    var bridge = window.__gunwaleIpc;
+    var bridge = window.__rustyBrowserIpc;
     if (!bridge || bridge.__gwBound) return;
     bridge.__gwBound = true;
     var deliver = function (ev) {
@@ -28,8 +28,8 @@
       postMessage: function (msg) {
         bindReceiver();
         var payload = typeof msg === "string" ? msg : JSON.stringify(msg);
-        if (window.__gunwaleIpc && typeof window.__gunwaleIpc.postMessage === "function") {
-          window.__gunwaleIpc.postMessage(payload);
+        if (window.__rustyBrowserIpc && typeof window.__rustyBrowserIpc.postMessage === "function") {
+          window.__rustyBrowserIpc.postMessage(payload);
         }
       }
     };

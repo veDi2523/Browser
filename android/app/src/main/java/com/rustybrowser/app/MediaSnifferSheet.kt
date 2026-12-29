@@ -1,4 +1,4 @@
-package com.gunwale.browser
+package com.rustybrowser.app
 
 import android.app.Dialog
 import android.content.Context

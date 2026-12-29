@@ -4,15 +4,15 @@ plugins {
 }
 
 android {
-    namespace = "com.gunwale.browser"
+    namespace = "com.rustybrowser.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.gunwale.browser"
+        applicationId = "com.rustybrowser.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.0.1"
+        versionCode = 6
+        versionName = "2.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

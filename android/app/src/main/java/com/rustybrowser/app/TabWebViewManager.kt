@@ -1,4 +1,4 @@
-package com.gunwale.browser
+package com.rustybrowser.app
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -17,7 +17,7 @@ import org.json.JSONObject
 import java.security.SecureRandom
 
 /**
- * Owns awake Android `WebView` instances and enforces Gunwale's Memory Saver:
+ * Owns awake Android `WebView` instances and enforces rustyBrowser's Memory Saver:
  * - Sleeping tabs are genuinely destroyed (`webView.destroy()`), keeping non-empty
  *   `saveState()` Bundles in a bounded in-memory LRU cache (NEVER on disk).
  * - Uses a single cancellable foreground `Handler.postDelayed` matching Rust's
@@ -26,7 +26,7 @@ import java.security.SecureRandom
  *   ephemeral profile is wiped when the last private tab closes, on `destroyAll()`,
  *   and on cold start.
  * - Hidden non-audio tabs call `onPause()`. `pauseTimers()`/`resumeTimers()` run
- *   via any live WebView instance (never skipped on `gunwale://newtab`).
+ *   via any live WebView instance (never skipped on `rustybrowser://newtab`).
  */
 class TabWebViewManager(
     private val context: Context,
@@ -41,7 +41,7 @@ class TabWebViewManager(
     private val onExternalDownload: (tabId: Long, isPrivate: Boolean, url: String) -> Unit = { _, _, _ -> }
 ) {
     companion object {
-        const val PRIVATE_PROFILE_NAME = "gunwale_ephemeral_private"
+        const val PRIVATE_PROFILE_NAME = "rustybrowser_ephemeral_private"
         private const val MAX_SAVED_STATES = 24
         private const val AUDIO_BRIDGE_NAME = "__gwAudio"
     }
@@ -126,7 +126,7 @@ class TabWebViewManager(
         val bundle = savedStates.remove(tabId)
         if (bundle != null && !bundle.isEmpty) {
             wv.restoreState(bundle)
-        } else if (!initialUrl.isNullOrBlank() && initialUrl != "gunwale://newtab") {
+        } else if (!initialUrl.isNullOrBlank() && initialUrl != "rustybrowser://newtab") {
             val target = toLoadUrl(initialUrl)
             if (!InternalIpcBridge.isInternalOriginUrl(target) && (target.startsWith("https://") || target.startsWith("http://"))) {
                 val hdrs = NativeBridge.privacyHeadersMap()
@@ -139,8 +139,8 @@ class TabWebViewManager(
     }
 
     private fun toLoadUrl(url: String): String {
-        if (url.startsWith("gunwale://")) {
-            val rest = url.removePrefix("gunwale://")
+        if (url.startsWith("rustybrowser://")) {
+            val rest = url.removePrefix("rustybrowser://")
             val host = rest.substringBefore('/').substringBefore('?').substringBefore('#')
             val tail = rest.removePrefix(host)
             return when {
@@ -188,7 +188,7 @@ class TabWebViewManager(
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(wv.settings, darkTheme)
         }
 
-        // Scoped IPC strictly restricted to https://gunwale.internal main frame.
+        // Scoped IPC strictly restricted to https://rustybrowser.internal main frame.
         InternalIpcBridge.attachIfSupported(wv, tabId, onNavigationAction)
 
         // Unprivileged random-token-checked audio state hook (never exposes browser IPC).
@@ -196,7 +196,7 @@ class TabWebViewManager(
         tabTokens[tabId] = token
         wv.addJavascriptInterface(AudioStateHook(tabId, token), AUDIO_BRIDGE_NAME)
 
-        wv.webViewClient = GunwaleWebViewClient(
+        wv.webViewClient = RustyBrowserWebViewClient(
             tabId = tabId,
             isPrivate = isPrivate,
             onPageStartedCb = { url ->
@@ -222,7 +222,7 @@ class TabWebViewManager(
             onExternalDownload = onExternalDownload
         )
 
-        wv.webChromeClient = GunwaleChromeClient(
+        wv.webChromeClient = RustyBrowserChromeClient(
             tabId = tabId,
             onProgress = { p -> onProgress(tabId, p) },
             onTitle = { t -> onTitle(tabId, t) },

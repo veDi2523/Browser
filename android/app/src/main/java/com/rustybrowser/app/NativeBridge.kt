@@ -1,4 +1,4 @@
-package com.gunwale.browser
+package com.rustybrowser.app
 
 import androidx.annotation.Keep
 import org.json.JSONObject
@@ -12,7 +12,7 @@ fun interface DownloadProgressCallback {
 @Keep
 object NativeBridge {
     init {
-        System.loadLibrary("gunwale_core")
+        System.loadLibrary("rustybrowser_core")
     }
 
     @JvmStatic

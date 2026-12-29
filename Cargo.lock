@@ -473,33 +473,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gunwale_core"
-version = "1.0.1"
-dependencies = [
- "adblock",
- "addr",
- "aes-gcm",
- "android_logger",
- "base64 0.22.1",
- "http",
- "image",
- "jni",
- "libc",
- "log",
- "miniz_oxide 0.9.1",
- "percent-encoding",
- "psl",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tracing",
- "ureq",
- "url",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1085,6 +1058,33 @@ dependencies = [
  "ring",
  "rustls-pki-types",
  "untrusted",
+]
+
+[[package]]
+name = "rustybrowser_core"
+version = "2.0.0"
+dependencies = [
+ "adblock",
+ "addr",
+ "aes-gcm",
+ "android_logger",
+ "base64 0.22.1",
+ "http",
+ "image",
+ "jni",
+ "libc",
+ "log",
+ "miniz_oxide 0.9.1",
+ "percent-encoding",
+ "psl",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tracing",
+ "ureq",
+ "url",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-//! Product identity for Gunwale.
+//! Product identity for rustyBrowser.
 //!
 //! Every user-visible or on-disk reference to the product identity comes from
 //! this module. The UI never hard-codes the name either: it receives it through
@@ -6,19 +6,19 @@
 //! the `{app}` placeholder.
 
 /// Human-readable product name shown in the window title and UI.
-pub const APP_NAME: &str = "Gunwale";
+pub const APP_NAME: &str = "rustyBrowser";
 
 /// Reverse-DNS application identifier (used for OS integration).
-pub const APP_ID: &str = "com.gunwale.browser";
+pub const APP_ID: &str = "com.rustybrowser.app";
 
-/// Scheme used for internal pages, e.g. `gunwale://settings`.
-pub const PROTOCOL_SCHEME: &str = "gunwale";
+/// Scheme used for internal pages, e.g. `rustybrowser://settings`.
+pub const PROTOCOL_SCHEME: &str = "rustybrowser";
 
 /// Directory name used under the OS config/data directories.
-pub const CONFIG_DIR_NAME: &str = "Gunwale";
+pub const CONFIG_DIR_NAME: &str = "rustyBrowser";
 
 /// Organisation segment used by `directories::ProjectDirs` (macOS / Windows).
-pub const ORGANIZATION: &str = "Gunwale Project";
+pub const ORGANIZATION: &str = "rustyBrowser Project";
 
 /// Qualifier segment used by `directories::ProjectDirs` (macOS bundle style).
 pub const QUALIFIER: &str = "dev";

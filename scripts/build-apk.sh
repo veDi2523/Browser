@@ -15,7 +15,7 @@ export ANDROID_NDK_HOME="$NDK_DIR"
 echo "==> Checking Rust Android targets..."
 rustup target add aarch64-linux-android x86_64-linux-android >/dev/null
 
-echo "==> Cross-compiling libgunwale_core.so (arm64-v8a, x86_64)..."
+echo "==> Cross-compiling librustybrowser_core.so (arm64-v8a, x86_64)..."
 cargo ndk -t arm64-v8a -t x86_64 -o "$ROOT/android/app/src/main/jniLibs" build --release --lib
 
 BUILD_TYPE="${BUILD_TYPE:-debug}"

@@ -1,4 +1,4 @@
-package com.gunwale.browser
+package com.rustybrowser.app
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -10,18 +10,18 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Seals and unseals Gunwale's 32-byte AES-256-GCM vault master key using an
+ * Seals and unseals rustyBrowser's 32-byte AES-256-GCM vault master key using an
  * Android Keystore hardware-backed (where available) AES-256-GCM key.
  *
  * `setUserAuthenticationRequired(false)` allows lazy silent unlock for in-page
  * autofill; viewing/copying plaintext passwords or CSV export in
- * `gunwale://passwords` is additionally gated by `BiometricPrompt` in MainActivity.
+ * `rustybrowser://passwords` is additionally gated by `BiometricPrompt` in MainActivity.
  */
 @Keep
 class KeystoreVault {
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        private const val KEY_ALIAS = "gunwale_vault_kek_v1"
+        private const val KEY_ALIAS = "rustybrowser_vault_kek_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_LEN = 12
         private const val TAG_BITS = 128

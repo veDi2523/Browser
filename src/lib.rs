@@ -1,4 +1,4 @@
-//! Portable Rust core of Gunwale for Android.
+//! Portable Rust core of rustyBrowser for Android.
 //!
 //! All browser logic (ad/tracker blocking, privacy shields, HTTPS-Only, tabs,
 //! Memory Saver, Energy Saver, SQLite storage, stats, multi-part downloader,

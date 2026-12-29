@@ -1,14 +1,14 @@
 [package]
-name = "gunwale_core"
-version = "1.0.1"
+name = "rustybrowser_core"
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Portable Rust core of Gunwale browser for Android (native WebView + JNI)."
+description = "Portable Rust core of rustyBrowser browser for Android (native WebView + JNI)."
 license = "MIT"
 publish = false
 
 [lib]
-name = "gunwale_core"
+name = "rustybrowser_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

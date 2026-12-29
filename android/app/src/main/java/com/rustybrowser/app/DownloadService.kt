@@ -1,4 +1,4 @@
-package com.gunwale.browser
+package com.rustybrowser.app
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Foreground service (`dataSync`) driving Gunwale's genuine multi-part Range
+ * Foreground service (`dataSync`) driving rustyBrowser's genuine multi-part Range
  * Rust downloader (`downloader::run_blocking` over `ureq` + `rustls`).
  *
  * - Stages temporary files under `filesDir/downloads_tmp` (never `cacheDir`).
@@ -34,7 +34,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class DownloadService : Service() {
     companion object {
-        private const val CHANNEL_ID = "gunwale_downloads"
+        private const val CHANNEL_ID = "rustybrowser_downloads"
         private const val NOTIF_ID_BASE = 2000
         private const val EXTRA_URL = "url"
         private const val EXTRA_FILE_NAME = "fileName"

@@ -1,6 +1,6 @@
 //! Engine-agnostic browser orchestrator for Android (and host tests).
 //!
-//! Coordinates Gunwale's portable Rust modules (`config`, `tabs`, `memory`,
+//! Coordinates rustyBrowser's portable Rust modules (`config`, `tabs`, `memory`,
 //! `energy`, `adblock::RuleEngine`, `privacy`, `navigation`, `storage::Store`,
 //! `stats`, `vault::Vault`, `autofill`, `dialogs`, `zoom`, `i18n`, `ipc`,
 //! `protocol`) with zero Android/JNI dependencies so everything is directly
@@ -162,7 +162,7 @@ fn theme_palette(theme: Theme, dark_mode: bool) -> (&'static str, &'static str, 
     }
 }
 
-/// Core stateful browser engine coordinating all portable Gunwale subsystems.
+/// Core stateful browser engine coordinating all portable rustyBrowser subsystems.
 pub struct BrowserCore {
     pub paths: Paths,
     pub cache_dir: PathBuf,
@@ -432,7 +432,7 @@ impl BrowserCore {
         protocol::load_url_of(display_url).unwrap_or_else(|| display_url.to_string())
     }
 
-    /// Resolve omnibox text (URL, internal `gunwale://` page, or search query).
+    /// Resolve omnibox text (URL, internal `rustybrowser://` page, or search query).
     pub fn navigate_input(&mut self, tab_id: u64, input: &str) -> String {
         let trimmed = input.trim();
         if trimmed.is_empty() {
@@ -441,7 +441,7 @@ impl BrowserCore {
         if let Some(load) = protocol::load_url_of(trimmed) {
             let display = protocol::display_url_of(&load);
             self.tabs.set_url(tab_id, &display);
-            if display == "gunwale://newtab" {
+            if display == "rustybrowser://newtab" {
                 return json!({"action": "newtab", "displayUrl": display}).to_string();
             }
             return json!({"action": "load", "url": load, "displayUrl": display}).to_string();
@@ -554,7 +554,7 @@ impl BrowserCore {
     }
 
     /// Evaluate a network or navigation request against tracking-param stripping,
-    /// HTTPS-Only, and Gunwale's Rust `adblock::RuleEngine` (with same-site guard).
+    /// HTTPS-Only, and rustyBrowser's Rust `adblock::RuleEngine` (with same-site guard).
     #[allow(clippy::too_many_arguments)]
     pub fn check_request(
         &mut self,
@@ -569,7 +569,7 @@ impl BrowserCore {
         let kind = infer_resource_type(is_main_frame, url, sec_fetch_dest, accept);
         let rtype = resource_type_name(kind).to_string();
 
-        // Strictly check exact internal origin (never matches `https://gunwale.internal.evil.com`).
+        // Strictly check exact internal origin (never matches `https://rustybrowser.internal.evil.com`).
         if protocol::is_internal_origin_url(url) {
             return RequestDecision {
                 action: RequestAction::Allow,
@@ -837,7 +837,7 @@ impl BrowserCore {
         .to_string()
     }
 
-    /// Serve `https://gunwale.internal/*` requests directly from embedded minified assets.
+    /// Serve `https://rustybrowser.internal/*` requests directly from embedded minified assets.
     pub fn serve_internal(&self, url: &str) -> Option<InternalResponse> {
         protocol::serve_path(url, &self.config.language)
     }
@@ -1079,6 +1079,23 @@ impl BrowserCore {
                     }
                     _ => json!({"ok": false, "error": "unsupported error action"}).to_string(),
                 }
+            }
+            IpcMessage::CheckForUpdates | IpcMessage::CheckUpdatesChannel { .. } | IpcMessage::ShowUpdate | IpcMessage::InstallUpdate => {
+                json!({
+                    "ok": true,
+                    "action": "checkUpdates",
+                    "releasesUrl": branding::releases_page_url(),
+                    "apiUrl": branding::releases_api_url(),
+                })
+                .to_string()
+            }
+            IpcMessage::OpenUpdateRelease => {
+                json!({
+                    "ok": true,
+                    "action": "load",
+                    "url": branding::releases_page_url(),
+                })
+                .to_string()
             }
             _ => json!({"ok": false, "error": "unsupported command on Android"}).to_string(),
         }
@@ -1537,7 +1554,7 @@ mod tests {
         );
         let vault_reply = core.handle_ipc(
             p,
-            "https://gunwale.internal/passwords/",
+            "https://rustybrowser.internal/passwords/",
             true,
             r#"{"type":"vaultSavePassword","entry":{"origin":"https://secret.example","username":"u","password":"p","note":""}}"#,
         );
@@ -1574,7 +1591,7 @@ mod tests {
         let tab = core.new_tab(Some("https://example.com"), false);
         let r1 = core.handle_ipc(
             tab,
-            "https://gunwale.internal/settings/",
+            "https://rustybrowser.internal/settings/",
             false,
             r#"{"type":"setSetting","key":"language","value":"fr"}"#,
         );
@@ -1608,7 +1625,7 @@ mod tests {
             d.redirect_url.is_none()
                 || d.redirect_url
                     .as_deref()
-                    .is_some_and(|u| u.starts_with("https://gunwale.internal/https-warning"))
+                    .is_some_and(|u| u.starts_with("https://rustybrowser.internal/https-warning"))
         );
     }
 
@@ -1657,7 +1674,7 @@ mod tests {
 
         let state: Value = serde_json::from_str(&core.handle_ipc(
             tab,
-            "https://gunwale.internal/settings/",
+            "https://rustybrowser.internal/settings/",
             true,
             r#"{"cmd":"getState"}"#,
         ))
@@ -1668,7 +1685,7 @@ mod tests {
 
         let hist: Value = serde_json::from_str(&core.handle_ipc(
             tab,
-            "https://gunwale.internal/history/",
+            "https://rustybrowser.internal/history/",
             true,
             r#"{"cmd":"getHistory","query":"","offset":0}"#,
         ))
@@ -1679,7 +1696,7 @@ mod tests {
 
         let saved: Value = serde_json::from_str(&core.handle_ipc(
             tab,
-            "https://gunwale.internal/passwords/",
+            "https://rustybrowser.internal/passwords/",
             true,
             r#"{"cmd":"vaultSavePassword","entry":{"origin":"https://a.example","username":"alice","password":"pw","note":""}}"#,
         ))
@@ -1691,7 +1708,7 @@ mod tests {
 
         let list: Value = serde_json::from_str(&core.handle_ipc(
             tab,
-            "https://gunwale.internal/passwords/",
+            "https://rustybrowser.internal/passwords/",
             true,
             r#"{"cmd":"vaultList"}"#,
         ))
@@ -1703,7 +1720,7 @@ mod tests {
 
         let unknown: Value = serde_json::from_str(&core.handle_ipc(
             tab,
-            "https://gunwale.internal/settings/",
+            "https://rustybrowser.internal/settings/",
             true,
             r#"{"cmd":"openDownloadsFolder"}"#,
         ))
@@ -1718,7 +1735,7 @@ mod tests {
         let tab = core.new_tab(Some("https://example.com"), false);
         let res: Value = serde_json::from_str(&core.handle_ipc(
             tab,
-            "https://gunwale.internal/https-warning/",
+            "https://rustybrowser.internal/https-warning/",
             true,
             r#"{"cmd":"httpsWarningAction","action":"continueOnce","url":"javascript:alert(1)"}"#,
         ))
@@ -1737,7 +1754,7 @@ mod tests {
 
         let deny_cfg: Value = serde_json::from_str(&core.handle_ipc(
             p,
-            "https://gunwale.internal/settings/",
+            "https://rustybrowser.internal/settings/",
             true,
             r#"{"cmd":"completeOnboarding"}"#,
         ))
@@ -1746,7 +1763,7 @@ mod tests {
 
         let _ = core.handle_ipc(
             p,
-            "https://gunwale.internal/https-warning/",
+            "https://rustybrowser.internal/https-warning/",
             true,
             r#"{"cmd":"httpsWarningAction","action":"continueOnce","url":"http://plain.example/"}"#,
         );
@@ -1767,22 +1784,22 @@ mod tests {
     fn internal_origin_check_requires_delimiter() {
         let dir = tempfile::tempdir().unwrap();
         let mut core = test_core(dir.path());
-        let tab = core.new_tab(Some("https://gunwale.internal.evil.com/"), false);
+        let tab = core.new_tab(Some("https://rustybrowser.internal.evil.com/"), false);
         let d = core.check_request(
             tab,
             true,
             "GET",
-            "https://gunwale.internal.evil.com/?utm_source=track&ok=1",
-            "https://gunwale.internal.evil.com/",
+            "https://rustybrowser.internal.evil.com/?utm_source=track&ok=1",
+            "https://rustybrowser.internal.evil.com/",
             "document",
             "text/html",
         );
         // Must NOT be treated as internal origin; tracking param must still be stripped.
         assert_eq!(d.action, RequestAction::Redirect);
-        assert_eq!(d.redirect_url.as_deref(), Some("https://gunwale.internal.evil.com/?ok=1"));
+        assert_eq!(d.redirect_url.as_deref(), Some("https://rustybrowser.internal.evil.com/?ok=1"));
         assert_eq!(
-            protocol::display_url_of("https://gunwale.internal.evil.com/foo"),
-            "https://gunwale.internal.evil.com/foo"
+            protocol::display_url_of("https://rustybrowser.internal.evil.com/foo"),
+            "https://rustybrowser.internal.evil.com/foo"
         );
     }
 

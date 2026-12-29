@@ -235,7 +235,7 @@ pub fn prefetch_document(url: &str, cache: &mut PrefetchCache, timeout: Duration
         .timeout_connect(Some(timeout.min(Duration::from_secs(5))))
         .max_redirects(3)
         .http_status_as_error(false)
-        .user_agent("Gunwale-Preload/1.0")
+        .user_agent("rustyBrowser-Preload/1.0")
         .build()
         .into();
 
@@ -411,7 +411,7 @@ mod tests {
         let blocked_urls = [
             "",
             "not a url",
-            "gunwale://settings",
+            "rustybrowser://settings",
             "about:blank",
             "file:///etc/hosts",
             "javascript:alert(1)",

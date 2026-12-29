@@ -1,4 +1,4 @@
-package com.gunwale.browser
+package com.rustybrowser.app
 
 import android.app.AlertDialog
 import android.net.Uri
@@ -13,9 +13,9 @@ import org.json.JSONObject
 
 /**
  * Handles progress bar, page title, JS alert/confirm/prompt suppression (via
- * Gunwale's Rust `dialogs.rs`), file chooser, and fullscreen video.
+ * rustyBrowser's Rust `dialogs.rs`), file chooser, and fullscreen video.
  */
-class GunwaleChromeClient(
+class RustyBrowserChromeClient(
     private val tabId: Long,
     private val onProgress: (Int) -> Unit,
     private val onTitle: (String) -> Unit,

@@ -1,4 +1,4 @@
-package com.gunwale.browser
+package com.rustybrowser.app
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -12,15 +12,15 @@ import android.webkit.WebViewClient
 import java.io.ByteArrayInputStream
 
 /**
- * Intercepts requests through Gunwale's Rust core:
- * - Serves `https://gunwale.internal/` directly from embedded minified assets with CSP,
+ * Intercepts requests through rustyBrowser's Rust core:
+ * - Serves `https://rustybrowser.internal/` directly from embedded minified assets with CSP,
  *   `Cache-Control`, and `X-Frame-Options` preserved.
  * - Reads `@Volatile currentMainFrameUrl` inside `shouldInterceptRequest` (never
  *   calling `view?.url` off the main thread).
- * - Blocks untrusted external webpages/subframes from navigating to `gunwale://` or
- *   `https://gunwale.internal`.
+ * - Blocks untrusted external webpages/subframes from navigating to `rustybrowser://` or
+ *   `https://rustybrowser.internal`.
  */
-class GunwaleWebViewClient(
+class RustyBrowserWebViewClient(
     private val tabId: Long,
     private val isPrivate: Boolean,
     private val onPageStartedCb: (String) -> Unit,
@@ -40,7 +40,7 @@ class GunwaleWebViewClient(
         val req = request ?: return null
         val url = req.url?.toString() ?: return null
 
-        // 1. Serve Gunwale internal virtual origin strictly (exact delimiter match).
+        // 1. Serve rustyBrowser internal virtual origin strictly (exact delimiter match).
         if (InternalIpcBridge.isInternalOriginUrl(url)) {
             val res = NativeBridge.serveInternal(url) ?: return WebResourceResponse(
                 "text/plain",
@@ -103,7 +103,7 @@ class GunwaleWebViewClient(
                 "text/plain",
                 "utf-8",
                 403,
-                "Blocked by Gunwale",
+                "Blocked by rustyBrowser",
                 mapOf("Cache-Control" to "no-store"),
                 ByteArrayInputStream(ByteArray(0))
             )
@@ -172,11 +172,11 @@ class GunwaleWebViewClient(
         val currentUrl = view?.url.orEmpty()
 
         // Never let untrusted external webpages or subframes navigate into privileged internal pages.
-        if (scheme == "gunwale" || InternalIpcBridge.isInternalOriginUrl(url)) {
+        if (scheme == "rustybrowser" || InternalIpcBridge.isInternalOriginUrl(url)) {
             if (!req.isForMainFrame || !InternalIpcBridge.isInternalOriginUrl(currentUrl)) {
                 return true
             }
-            if (scheme == "gunwale") {
+            if (scheme == "rustybrowser") {
                 val host = uri.host ?: "settings"
                 if (host.equals("passwords", ignoreCase = true)) {
                     // Must go through Activity auth gate.

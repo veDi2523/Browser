@@ -1,4 +1,4 @@
-package com.gunwale.browser
+package com.rustybrowser.app
 
 import android.Manifest
 import android.app.AlertDialog
@@ -51,7 +51,7 @@ class MainActivity : AppCompatActivity() {
 
     private var activeTabId: Long = -1L
     private var activeIsPrivate: Boolean = false
-    private var activeDisplayUrl: String = "gunwale://newtab"
+    private var activeDisplayUrl: String = "rustybrowser://newtab"
     private var activeBlockedCount: Int = 0
     private var activeMediaCount: Int = 0
     private var uiThemeState: UiThemeState = UiThemeState()
@@ -89,11 +89,11 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val app = application as GunwaleApp
+        val app = application as RustyBrowserApp
         app.storageError?.let { err ->
             AlertDialog.Builder(this)
                 .setTitle("Storage Error")
-                .setMessage("Gunwale could not open its local database:\n$err")
+                .setMessage("rustyBrowser could not open its local database:\n$err")
                 .setPositiveButton("Close") { _, _ -> finish() }
                 .setCancelable(false)
                 .show()
@@ -257,7 +257,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun reloadOrStopActiveTab() {
         val wv = tabManager.getAwake(activeTabId)
-        if (activeDisplayUrl == "gunwale://newtab" || wv == null) {
+        if (activeDisplayUrl == "rustybrowser://newtab" || wv == null) {
             newTabView.applyState(NativeBridge.call("newTabState"), activeIsPrivate)
             return
         }
@@ -331,7 +331,7 @@ class MainActivity : AppCompatActivity() {
         val info = NativeBridge.call("activateTab", JSONObject().put("id", tabId))
         activeTabId = tabId
         activeIsPrivate = info.optBoolean("private", false)
-        val displayUrl = info.optString("url", "gunwale://newtab")
+        val displayUrl = info.optString("url", "rustybrowser://newtab")
         val loadUrl = info.optString("loadUrl", displayUrl)
         activeDisplayUrl = displayUrl
 
@@ -389,11 +389,11 @@ class MainActivity : AppCompatActivity() {
     private fun showTabSurface(tabId: Long, displayUrl: String, loadUrl: String) {
         chromeBar.clearOmniboxFocus()
         contentFrame.removeAllViews()
-        if (displayUrl == "gunwale://newtab" || displayUrl.isBlank()) {
+        if (displayUrl == "rustybrowser://newtab" || displayUrl.isBlank()) {
             newTabView.applyState(NativeBridge.call("newTabState"), activeIsPrivate)
             contentFrame.addView(newTabView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             chromeBar.setProgress(0)
-        } else if (displayUrl.startsWith("gunwale://passwords")) {
+        } else if (displayUrl.startsWith("rustybrowser://passwords")) {
             authenticateForPasswords {
                 val wv = tabManager.getOrCreate(tabId, activeIsPrivate, loadUrl)
                 (wv.parent as? FrameLayout)?.removeView(wv)
@@ -413,14 +413,14 @@ class MainActivity : AppCompatActivity() {
         val res = NativeBridge.call("navigateInput", JSONObject().put("tabId", activeTabId).put("input", raw))
         when (res.optString("action")) {
             "newtab" -> {
-                activeDisplayUrl = "gunwale://newtab"
-                showTabSurface(activeTabId, "gunwale://newtab", "")
+                activeDisplayUrl = "rustybrowser://newtab"
+                showTabSurface(activeTabId, "rustybrowser://newtab", "")
                 refreshActiveUi()
             }
             "load" -> {
                 val url = res.optString("url")
                 val display = res.optString("displayUrl", url)
-                if (display.startsWith("gunwale://passwords") || url.startsWith("${InternalIpcBridge.INTERNAL_ORIGIN}/passwords")) {
+                if (display.startsWith("rustybrowser://passwords") || url.startsWith("${InternalIpcBridge.INTERNAL_ORIGIN}/passwords")) {
                     openInternalPage("passwords")
                     return
                 }
@@ -459,7 +459,7 @@ class MainActivity : AppCompatActivity() {
         val base = page.substringBefore('#')
         val hash = if (page.contains('#')) "#${page.substringAfter('#')}" else ""
         val url = "${InternalIpcBridge.INTERNAL_ORIGIN}/$base/$hash"
-        activeDisplayUrl = "gunwale://$page"
+        activeDisplayUrl = "rustybrowser://$page"
         chromeBar.clearOmniboxFocus()
         val wv = tabManager.getOrCreate(activeTabId, activeIsPrivate, null)
         (wv.parent as? FrameLayout)?.removeView(wv)
@@ -512,10 +512,37 @@ class MainActivity : AppCompatActivity() {
             }
             "reload" -> tabManager.getAwake(activeTabId)?.reload()
             "back" -> tabManager.getAwake(activeTabId)?.goBack()
+            "checkUpdates" -> checkForAppUpdates()
         }
         if (res.has("config")) {
             applyTheme(NativeBridge.call("themeTokens"))
         }
+    }
+
+    private fun checkForAppUpdates() {
+        val currentVersion = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "2.0.0"
+        }.getOrDefault("2.0.0")
+        UpdateChecker.showUpdateDialog(
+            context = this,
+            currentVersion = currentVersion,
+            onOpenUrl = { url -> openNewTab(isPrivate = false, url = url) },
+            onDownloadApk = { url, fileName ->
+                runWithStoragePermission {
+                    DownloadService.enqueue(
+                        this,
+                        activeTabId,
+                        isPrivate = false,
+                        url = url,
+                        fileName = fileName,
+                        mime = "application/vnd.android.package-archive",
+                        userAgent = tabManager.getAwake(activeTabId)?.settings?.userAgentString.orEmpty(),
+                        cookie = null
+                    )
+                    Toast.makeText(this, "Downloading $fileName…", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
     }
 
     private fun updateSuggestions(query: String) {
@@ -629,7 +656,7 @@ class MainActivity : AppCompatActivity() {
             append("Ads: ${stats.optLong("adsBlocked", 0)} · Trackers: ${stats.optLong("trackersBlocked", 0)}")
         }
         AlertDialog.Builder(this)
-            .setTitle("Gunwale Privacy Shield")
+            .setTitle("rustyBrowser Privacy Shield")
             .setMessage(msg)
             .setPositiveButton("Close", null)
             .setNeutralButton("Stats") { _, _ -> openInternalPage("stats") }
@@ -646,7 +673,7 @@ class MainActivity : AppCompatActivity() {
             "Bookmarks", "History", "Downloads", "Passwords",
             "Statistics", mediaLabel, "Send page to GD3",
             "Ghost Downloader 3", "Frosted glass & UI scale",
-            "Share", "Settings", "About"
+            "Check for updates", "Share", "Settings", "About"
         )
         items.forEachIndexed { idx, label -> popup.menu.add(0, idx, idx, label) }
         popup.setOnMenuItemClickListener { item ->
@@ -678,15 +705,16 @@ class MainActivity : AppCompatActivity() {
                 12 -> sendCurrentPageToGd3()
                 13 -> showGd3SettingsDialog()
                 14 -> showAppearanceDialog()
-                15 -> {
+                15 -> checkForAppUpdates()
+                16 -> {
                     val share = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, activeDisplayUrl)
                     }
                     startActivity(Intent.createChooser(share, "Share link"))
                 }
-                16 -> openInternalPage("settings")
-                17 -> openInternalPage("about")
+                17 -> openInternalPage("settings")
+                18 -> openInternalPage("about")
             }
             true
         }
@@ -855,7 +883,7 @@ class MainActivity : AppCompatActivity() {
             } else if (!GhostDownloaderClient.handoffIntent(this, url)) {
                 AlertDialog.Builder(this)
                     .setTitle("External download link ($scheme)")
-                    .setMessage("Install Ghost Downloader 3 to handle magnet, ed2k, thunder, flashget, qqdl, and FTP links directly from Gunwale.")
+                    .setMessage("Install Ghost Downloader 3 to handle magnet, ed2k, thunder, flashget, qqdl, and FTP links directly from rustyBrowser.")
                     .setPositiveButton("Open GD3 Releases") { _, _ ->
                         openNewTab(isPrivate = false, url = "https://github.com/xiaoyouchr/ghost-downloader-3/releases")
                     }
@@ -873,7 +901,7 @@ class MainActivity : AppCompatActivity() {
         }
         AlertDialog.Builder(this)
             .setTitle("Private Mode — External App")
-            .setMessage("Sending \"$label\" to Ghost Downloader 3 passes this URL (and session cookies, if any) outside Gunwale's isolated Private profile. Continue?")
+            .setMessage("Sending \"$label\" to Ghost Downloader 3 passes this URL (and session cookies, if any) outside rustyBrowser's isolated Private profile. Continue?")
             .setPositiveButton("Send to GD3") { _, _ -> onProceed() }
             .setNegativeButton("Cancel", null)
             .show()
@@ -1068,8 +1096,8 @@ class MainActivity : AppCompatActivity() {
         if (isPrivate) {
             val builder = AlertDialog.Builder(this)
                 .setTitle("Download in Private Mode")
-                .setMessage("\"$fileName\" will remain saved on your device even after you close private tabs. Gunwale will not log it in Downloads history or stats." +
-                    if (useGd3Option) "\n\nNote: Sending to Ghost Downloader 3 shares this URL and cookies outside Gunwale's Private profile." else "")
+                .setMessage("\"$fileName\" will remain saved on your device even after you close private tabs. rustyBrowser will not log it in Downloads history or stats." +
+                    if (useGd3Option) "\n\nNote: Sending to Ghost Downloader 3 shares this URL and cookies outside rustyBrowser's Private profile." else "")
                 .setPositiveButton("Built-in") { _, _ -> startBuiltIn() }
                 .setNegativeButton("Cancel", null)
             if (useGd3Option) {

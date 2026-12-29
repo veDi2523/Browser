@@ -723,7 +723,7 @@ mod tests {
     fn strip_tracking_params_leaves_clean_and_non_http_urls_untouched() {
         let clean = "https://example.com/search?q=rust%20lang&page=2#results";
         assert_eq!(strip_tracking_params(clean), clean);
-        assert_eq!(strip_tracking_params("gunwale://settings?utm_source=test"), "gunwale://settings?utm_source=test");
+        assert_eq!(strip_tracking_params("rustybrowser://settings?utm_source=test"), "rustybrowser://settings?utm_source=test");
         assert_eq!(strip_tracking_params("about:blank"), "about:blank");
         assert_eq!(strip_tracking_params("file:///tmp/index.html?utm_source=x"), "file:///tmp/index.html?utm_source=x");
         assert_eq!(strip_tracking_params("not a url"), "not a url");
@@ -738,7 +738,7 @@ mod tests {
         assert_eq!(https_upgrade_target("http://example.com/a", false, &temp, &exceptions), None);
         // Already HTTPS or non-HTTP -> never upgrades.
         assert_eq!(https_upgrade_target("https://example.com/a", true, &temp, &exceptions), None);
-        assert_eq!(https_upgrade_target("gunwale://settings", true, &temp, &exceptions), None);
+        assert_eq!(https_upgrade_target("rustybrowser://settings", true, &temp, &exceptions), None);
         assert_eq!(https_upgrade_target("about:blank", true, &temp, &exceptions), None);
 
         // Public HTTP upgrades cleanly.
@@ -961,7 +961,7 @@ mod tests {
         assert_eq!(referrer_for_navigation("https://example.com/secret", "http://other.org/", true), None);
         assert_eq!(referrer_for_navigation("https://example.com/secret", "http://other.org/", false), None);
         // Internal / non-HTTP schemes send no Referer.
-        assert_eq!(referrer_for_navigation("gunwale://newtab", "https://example.com/", true), None);
-        assert_eq!(referrer_for_navigation("https://example.com/", "gunwale://settings", true), None);
+        assert_eq!(referrer_for_navigation("rustybrowser://newtab", "https://example.com/", true), None);
+        assert_eq!(referrer_for_navigation("https://example.com/", "rustybrowser://settings", true), None);
     }
 }

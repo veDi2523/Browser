@@ -1,4 +1,4 @@
-package com.gunwale.browser
+package com.rustybrowser.app
 
 import android.content.Context
 import android.graphics.Color
@@ -30,14 +30,14 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Native zero-WebView New Tab screen matching Gunwale's New Tab design & settings:
+ * Native zero-WebView New Tab screen matching rustyBrowser's New Tab design & settings:
  * - Real clock (`showClock`, `clock24h`)
  * - Time-of-day greeting (`showGreeting`, `greetingText`)
  * - Search bar (`showSearch`)
- * - Exact Gunwale background modes (`solid`, `gradient` presets 0..=3) + Frosted Glass
+ * - Exact rustyBrowser background modes (`solid`, `gradient` presets 0..=3) + Frosted Glass
  * - Brand vector icons (Wikipedia, GitHub, YouTube, Hacker News) + custom monograms
  * - `+ Add shortcut` button, long-press to remove, `linksShape`, responsive phone/tablet grid
- * - Bottom-right `Customize` trigger opening `gunwale://settings#newtab`
+ * - Bottom-right `Customize` trigger opening `rustybrowser://settings#newtab`
  */
 class NewTabView(
     context: Context,
@@ -142,7 +142,7 @@ class NewTabView(
         val widthDp = UiStyle.screenWidthDp(context)
         val tablet = UiStyle.isTablet(context) || widthDp >= 600
 
-        // Background mode & exact Gunwale gradient presets (0..=3) + Frosted Glass.
+        // Background mode & exact rustyBrowser gradient presets (0..=3) + Frosted Glass.
         val bgMode = state.optString("backgroundMode", "solid")
         val gradPreset = state.optInt("gradientPreset", 0).coerceIn(0, 3)
         backdropView?.let { removeView(it) }
@@ -169,7 +169,7 @@ class NewTabView(
         val fmt = if (state.optBoolean("clock24h", true)) "HH:mm" else "h:mm a"
         clockView.text = SimpleDateFormat(fmt, Locale.getDefault()).format(Date())
 
-        // Greeting ("Good morning/afternoon/evening, Name" matching Gunwale desktop/settings preview).
+        // Greeting ("Good morning/afternoon/evening, Name" matching rustyBrowser desktop/settings preview).
         val customGreeting = state.optString("greetingText", "").trim()
         val greetingStr = when {
             isPrivate -> "Private Browsing"
@@ -177,7 +177,7 @@ class NewTabView(
                 val tod = timeOfDayGreeting()
                 if (customGreeting.isNotEmpty()) "$tod, $customGreeting" else tod
             }
-            else -> state.optString("appName", "Gunwale")
+            else -> state.optString("appName", "rustyBrowser")
         }
         greetingView.visibility = VISIBLE
         greetingView.text = greetingStr

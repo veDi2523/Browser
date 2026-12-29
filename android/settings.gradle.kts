@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Gunwale"
+rootProject.name = "rustyBrowser"
 include(":app")

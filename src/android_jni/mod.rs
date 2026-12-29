@@ -1,4 +1,4 @@
-//! JNI bridge exposing [`BrowserCore`] to `com.gunwale.browser.NativeBridge`.
+//! JNI bridge exposing [`BrowserCore`] to `com.rustybrowser.app.NativeBridge`.
 //!
 //! All calls are panic-guarded with `catch_unwind`, never log secrets or
 //! private URLs, and delegate vault key sealing directly to Android Keystore
@@ -83,7 +83,7 @@ fn with_core<F: FnOnce(&mut BrowserCore) -> String>(f: F) -> String {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_gunwale_browser_NativeBridge_nativeInit(
+pub extern "system" fn Java_com_rustybrowser_app_NativeBridge_nativeInit(
     mut env: JNIEnv,
     _cls: JClass,
     init_json: JString,
@@ -92,7 +92,7 @@ pub extern "system" fn Java_com_gunwale_browser_NativeBridge_nativeInit(
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Info)
-            .with_tag("GunwaleCore"),
+            .with_tag("RustyBrowserCore"),
     );
     let raw = get_string(&mut env, &init_json);
     let out = catch_unwind(AssertUnwindSafe(|| {
@@ -134,7 +134,7 @@ pub extern "system" fn Java_com_gunwale_browser_NativeBridge_nativeInit(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_gunwale_browser_NativeBridge_nativeCall(
+pub extern "system" fn Java_com_rustybrowser_app_NativeBridge_nativeCall(
     mut env: JNIEnv,
     _cls: JClass,
     action: JString,
@@ -400,7 +400,7 @@ fn dispatch_action(core: &mut BrowserCore, action: &str, p: &Value) -> String {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_gunwale_browser_NativeBridge_nativeCheckRequest(
+pub extern "system" fn Java_com_rustybrowser_app_NativeBridge_nativeCheckRequest(
     mut env: JNIEnv,
     _cls: JClass,
     tab_id: jlong,
@@ -436,7 +436,7 @@ pub extern "system" fn Java_com_gunwale_browser_NativeBridge_nativeCheckRequest(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_gunwale_browser_NativeBridge_nativeServeInternal(
+pub extern "system" fn Java_com_rustybrowser_app_NativeBridge_nativeServeInternal(
     mut env: JNIEnv,
     _cls: JClass,
     url: JString,
@@ -456,7 +456,7 @@ pub extern "system" fn Java_com_gunwale_browser_NativeBridge_nativeServeInternal
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_gunwale_browser_NativeBridge_nativeShutdown(
+pub extern "system" fn Java_com_rustybrowser_app_NativeBridge_nativeShutdown(
     _env: JNIEnv,
     _cls: JClass,
 ) {
@@ -471,7 +471,7 @@ pub extern "system" fn Java_com_gunwale_browser_NativeBridge_nativeShutdown(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_gunwale_browser_NativeBridge_nativeRunDownload(
+pub extern "system" fn Java_com_rustybrowser_app_NativeBridge_nativeRunDownload(
     mut env: JNIEnv,
     _cls: JClass,
     download_id: jlong,

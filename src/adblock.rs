@@ -113,7 +113,7 @@ const MAX_MERGED_RULES_BYTES: u64 = 24 * 1024 * 1024;
 /// Maximum size retained from user-supplied custom rules (256 KiB).
 pub const MAX_CUSTOM_RULES_BYTES: usize = 256 * 1024;
 
-/// Duration of a one-time temporary host bypass triggered from `gunwale://error`.
+/// Duration of a one-time temporary host bypass triggered from `rustybrowser://error`.
 pub const TEMP_ALLOW_DURATION: Duration = Duration::from_secs(30);
 
 /// Characters percent-encoded when packing per-source ETags into a composite string.
@@ -1429,7 +1429,7 @@ pub fn update_rules_blocking(url: &str, etag: &str, cache_path: &Path) -> Result
         .timeout_connect(Some(Duration::from_secs(5)))
         .max_redirects(3)
         .http_status_as_error(false)
-        .user_agent("Gunwale-AdBlock/1.0")
+        .user_agent("rustyBrowser-AdBlock/1.0")
         .build()
         .into();
 
@@ -1588,14 +1588,14 @@ fn update_sources_blocking(
         .timeout_connect(Some(Duration::from_secs(6)))
         .max_redirects(3)
         .http_status_as_error(false)
-        .user_agent("Gunwale-AdBlock/1.0")
+        .user_agent("rustyBrowser-AdBlock/1.0")
         .build()
         .into();
 
     let mut any_updated = false;
     let mut succeeded = 0usize;
     let mut last_err = String::new();
-    let mut merged = String::from("! Gunwale merged public filter lists\n");
+    let mut merged = String::from("! rustyBrowser merged public filter lists\n");
     let mut new_etags: Vec<(String, String)> = Vec::with_capacity(sources.len());
 
     for &(id, url) in sources {
@@ -1878,7 +1878,7 @@ fn extract_clean_redirect_recursive(parsed: &Url, depth: u8) -> Option<CleanRedi
 
 /// Inspects an ad/tracker click-redirect URL and extracts the clean final
 /// `http(s)` destination if present (unwrapping up to 2 nested redirect hops).
-/// Rejects non-HTTP(S) schemes (`javascript:`, `data:`, `file:`, `gunwale:`)
+/// Rejects non-HTTP(S) schemes (`javascript:`, `data:`, `file:`, `rustybrowser:`)
 /// and destinations that are themselves ad redirect domains.
 pub fn extract_clean_redirect_target(raw_url: &str) -> Option<CleanRedirectTarget> {
     let parsed = Url::parse(raw_url.trim()).ok()?;
@@ -2190,7 +2190,7 @@ impl AdBlocker {
     }
 
     /// Temporarily allows `host` (and its subdomains) for [`TEMP_ALLOW_DURATION`]
-    /// (30s) so `gunwale://error`'s "Allow and open original link this time"
+    /// (30s) so `rustybrowser://error`'s "Allow and open original link this time"
     /// bypasses blocking during redirects and subresource loads.
     pub fn allow_once_host(&self, host: &str) {
         self.allow_once_host_for(host, TEMP_ALLOW_DURATION);
@@ -3418,7 +3418,7 @@ mod tests {
             "https://ad.doubleclick.net/click?adurl=javascript%3Aalert(1)",
             "https://ad.doubleclick.net/click?adurl=data%3Atext%2Fhtml%2C%3Cscript%3E",
             "https://ad.doubleclick.net/click?adurl=file%3A%2F%2F%2Fetc%2Fpasswd",
-            "https://ad.doubleclick.net/click?adurl=gunwale%3A%2F%2Fsettings",
+            "https://ad.doubleclick.net/click?adurl=rustybrowser%3A%2F%2Fsettings",
             "https://googleadservices.com/pagead/aclk?adurl=https%3A%2F%2Fad.doubleclick.net%2Fdeadend",
             "https://ad.doubleclick.net/click?foo=bar",
             "javascript:alert(1)",

@@ -1,4 +1,4 @@
-package com.gunwale.browser
+package com.rustybrowser.app
 
 import android.app.Dialog
 import android.content.Context
@@ -93,7 +93,7 @@ class TabSwitcherSheet(
             val isSleeping = t.optBoolean("sleeping")
             val isActive = id == activeId
             val labelText = t.optString("title").ifBlank { t.optString("url", "New Tab") }
-            val subText = t.optString("url", "gunwale://newtab")
+            val subText = t.optString("url", "rustybrowser://newtab")
 
             val cardTint = if (isPrivate) {
                 if (theme.dark) Color.parseColor("#251B3B") else Color.parseColor("#EDE4FB")

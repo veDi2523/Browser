@@ -277,7 +277,7 @@ mod tests {
         for url in [
             "https://example.com/page",
             "http://example.com/file.zip",
-            "gunwale://settings",
+            "rustybrowser://settings",
             "javascript:alert(1)",
             "mailto:a@b.com",
         ] {
@@ -324,7 +324,7 @@ mod tests {
             1024,
             true,
             false,
-            "Gunwale/1.0",
+            "rustyBrowser/1.0",
             "sid=abc",
             "https://example.com/",
         ))
@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(dl["payload"]["filename"], "file.zip");
         assert_eq!(dl["payload"]["size"], 1024);
         assert_eq!(dl["payload"]["supportsRange"], true);
-        assert_eq!(dl["payload"]["headers"]["user-agent"], "Gunwale/1.0");
+        assert_eq!(dl["payload"]["headers"]["user-agent"], "rustyBrowser/1.0");
         assert_eq!(dl["payload"]["headers"]["cookie"], "sid=abc");
         assert_eq!(dl["payload"]["headers"]["referer"], "https://example.com/");
 
@@ -351,7 +351,7 @@ mod tests {
             0,
             false,
             true,
-            "Gunwale/1.0",
+            "rustyBrowser/1.0",
             "",
             "",
         ))

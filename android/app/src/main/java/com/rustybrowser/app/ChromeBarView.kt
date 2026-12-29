@@ -1,4 +1,4 @@
-package com.gunwale.browser
+package com.rustybrowser.app
 
 import android.content.Context
 import android.graphics.Color
@@ -21,7 +21,7 @@ import android.widget.TextView
 import org.json.JSONObject
 
 /**
- * Responsive phone/tablet address bar synced to Gunwale's Rust theme tokens
+ * Responsive phone/tablet address bar synced to rustyBrowser's Rust theme tokens
  * (`bg`, `surface`, `text`, `accent`, `frostedGlass`, `uiScale`).
  *
  * - Phones: `[Shield] [Omnibox] [↻/✕] [Tabs] [⋮]`
@@ -235,7 +235,7 @@ class ChromeBarView(
         currentBlockedCount = blockedCount
         if (!omnibox.hasFocus()) {
             suppressWatcher = true
-            omnibox.setText(if (displayUrl == "gunwale://newtab") "" else displayUrl)
+            omnibox.setText(if (displayUrl == "rustybrowser://newtab") "" else displayUrl)
             suppressWatcher = false
         }
         shieldBadge.text = when {

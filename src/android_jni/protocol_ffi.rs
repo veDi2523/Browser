@@ -1,5 +1,5 @@
 //! Helpers converting `protocol::InternalResponse` into the JNI `Object[]`
-//! shape expected by `GunwaleWebViewClient.shouldInterceptRequest`:
+//! shape expected by `RustyBrowserWebViewClient.shouldInterceptRequest`:
 //! `[status: String, contentType: String, csp: String, cacheControl: String, xFrameOptions: String, body: byte[]]`.
 
 use jni::JNIEnv;

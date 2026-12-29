@@ -1,11 +1,11 @@
 //! Build script for embedding the Windows application icon and `VS_VERSION_INFO`
-//! metadata into the `gunwale` binary.
+//! metadata into the `rustybrowser` binary.
 //!
 //! Designed to work cleanly across Windows, Linux, macOS, and cross-compile
 //! targets without requiring external crates or failing when `rc.exe` is absent.
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/icons/gunwale.ico");
+    println!("cargo:rerun-if-changed=assets/icons/rustybrowser.ico");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build");
 
@@ -283,7 +283,7 @@ mod windows_rc {
             Err(_) => return,
         };
 
-        let icon_path = manifest_dir.join("assets").join("icons").join("gunwale.ico");
+        let icon_path = manifest_dir.join("assets").join("icons").join("rustybrowser.ico");
         if !icon_path.is_file() {
             println!(
                 "cargo:warning=Windows icon not found at {}; skipping resource embedding",
@@ -299,8 +299,8 @@ mod windows_rc {
             return;
         };
 
-        let rc_path = out_dir.join("gunwale.rc");
-        let res_path = out_dir.join("gunwale.res");
+        let rc_path = out_dir.join("rustybrowser.rc");
+        let res_path = out_dir.join("rustybrowser.res");
 
         let rc_contents = generate_rc(&icon_path);
         if let Err(err) = fs::write(&rc_path, rc_contents) {
@@ -317,7 +317,7 @@ mod windows_rc {
 
         match status {
             Ok(s) if s.success() && res_path.is_file() => {
-                println!("cargo:rustc-link-arg-bin=gunwale={}", res_path.display());
+                println!("cargo:rustc-link-arg-bin=rustybrowser={}", res_path.display());
             }
             Ok(s) => {
                 println!(
@@ -360,13 +360,13 @@ mod windows_rc {
                 "    BEGIN\r\n",
                 "        BLOCK \"040904b0\"\r\n",
                 "        BEGIN\r\n",
-                "            VALUE \"CompanyName\", \"Gunwale Project\"\r\n",
-                "            VALUE \"FileDescription\", \"Gunwale\"\r\n",
+                "            VALUE \"CompanyName\", \"rustyBrowser Project\"\r\n",
+                "            VALUE \"FileDescription\", \"rustyBrowser\"\r\n",
                 "            VALUE \"FileVersion\", \"{version}\"\r\n",
-                "            VALUE \"InternalName\", \"gunwale\"\r\n",
-                "            VALUE \"LegalCopyright\", \"Copyright (c) 2026 The Gunwale Contributors\"\r\n",
-                "            VALUE \"OriginalFilename\", \"gunwale.exe\"\r\n",
-                "            VALUE \"ProductName\", \"Gunwale\"\r\n",
+                "            VALUE \"InternalName\", \"rustybrowser\"\r\n",
+                "            VALUE \"LegalCopyright\", \"Copyright (c) 2026 The rustyBrowser Contributors\"\r\n",
+                "            VALUE \"OriginalFilename\", \"rustybrowser.exe\"\r\n",
+                "            VALUE \"ProductName\", \"rustyBrowser\"\r\n",
                 "            VALUE \"ProductVersion\", \"{version}\"\r\n",
                 "        END\r\n",
                 "    END\r\n",

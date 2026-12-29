@@ -1,4 +1,4 @@
-package com.gunwale.browser
+package com.rustybrowser.app
 
 import android.content.Context
 import android.graphics.Color
@@ -16,7 +16,7 @@ import kotlin.math.roundToInt
 
 /**
  * Shared responsive scaling, phone/tablet breakpoints, and optional Frosted Glass
- * styling helper synced to Gunwale's Rust theme tokens (`bg`, `surface`, `text`,
+ * styling helper synced to rustyBrowser's Rust theme tokens (`bg`, `surface`, `text`,
  * `accent`, `dark`, `frostedGlass`, `uiScale`).
  */
 data class UiThemeState(
