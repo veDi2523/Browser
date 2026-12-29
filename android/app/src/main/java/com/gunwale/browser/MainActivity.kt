@@ -194,7 +194,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         contentFrame = FrameLayout(this)
-        newTabView = NewTabView(this) { q -> submitInput(q) }
+        newTabView = NewTabView(
+            context = this,
+            onNavigate = { q -> submitInput(q) },
+            onAddShortcut = { showAddShortcutDialog() },
+            onRemoveShortcut = { title, url -> confirmRemoveShortcut(title, url) },
+            onCustomize = { openInternalPage("settings#newtab") }
+        )
         contentFrame.addView(newTabView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
         fullscreenContainer = FrameLayout(this).apply {
@@ -329,13 +335,59 @@ class MainActivity : AppCompatActivity() {
         val loadUrl = info.optString("loadUrl", displayUrl)
         activeDisplayUrl = displayUrl
 
+        chromeBar.clearOmniboxFocus()
         tabManager.onTabActivated(tabId)
         suggestionsBox.visibility = View.GONE
         showTabSurface(tabId, displayUrl, loadUrl)
         refreshActiveUi()
     }
 
+    private fun showAddShortcutDialog() {
+        val pad = UiStyle.dp(this, 16)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        val titleInput = EditText(this).apply {
+            hint = "Name (e.g. Reddit)"
+            isSingleLine = true
+        }
+        val urlInput = EditText(this).apply {
+            hint = "Address (e.g. reddit.com)"
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_TEXT_VARIATION_URI
+        }
+        box.addView(titleInput)
+        box.addView(urlInput)
+        AlertDialog.Builder(this)
+            .setTitle("Add shortcut")
+            .setView(box)
+            .setPositiveButton("Add") { _, _ ->
+                val t = titleInput.text.toString().trim()
+                val u = urlInput.text.toString().trim()
+                if (t.isNotEmpty() && u.isNotEmpty()) {
+                    val state = NativeBridge.call("addQuickLink", JSONObject().put("title", t).put("url", u))
+                    newTabView.applyState(state, activeIsPrivate)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmRemoveShortcut(title: String, url: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Remove shortcut?")
+            .setMessage("Remove \"$title\" from New Tab quick links?")
+            .setPositiveButton("Remove") { _, _ ->
+                val state = NativeBridge.call("removeQuickLink", JSONObject().put("url", url))
+                newTabView.applyState(state, activeIsPrivate)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun showTabSurface(tabId: Long, displayUrl: String, loadUrl: String) {
+        chromeBar.clearOmniboxFocus()
         contentFrame.removeAllViews()
         if (displayUrl == "gunwale://newtab" || displayUrl.isBlank()) {
             newTabView.applyState(NativeBridge.call("newTabState"), activeIsPrivate)
@@ -357,6 +409,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun submitInput(raw: String) {
         suggestionsBox.visibility = View.GONE
+        chromeBar.clearOmniboxFocus()
         val res = NativeBridge.call("navigateInput", JSONObject().put("tabId", activeTabId).put("input", raw))
         when (res.optString("action")) {
             "newtab" -> {
@@ -403,8 +456,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadInternalPageNow(page: String) {
-        val url = "${InternalIpcBridge.INTERNAL_ORIGIN}/$page/"
+        val base = page.substringBefore('#')
+        val hash = if (page.contains('#')) "#${page.substringAfter('#')}" else ""
+        val url = "${InternalIpcBridge.INTERNAL_ORIGIN}/$base/$hash"
         activeDisplayUrl = "gunwale://$page"
+        chromeBar.clearOmniboxFocus()
         val wv = tabManager.getOrCreate(activeTabId, activeIsPrivate, null)
         (wv.parent as? FrameLayout)?.removeView(wv)
         contentFrame.removeAllViews()

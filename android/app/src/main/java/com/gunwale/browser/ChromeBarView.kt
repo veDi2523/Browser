@@ -278,4 +278,10 @@ class ChromeBarView(
         omnibox.requestFocus()
         omnibox.selectAll()
     }
+
+    fun clearOmniboxFocus() {
+        if (omnibox.hasFocus()) {
+            omnibox.clearFocus()
+        }
+    }
 }

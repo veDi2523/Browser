@@ -1150,12 +1150,53 @@ impl BrowserCore {
             "showClock": self.config.new_tab.show_clock,
             "clock24h": self.config.new_tab.clock_24h,
             "showGreeting": self.config.new_tab.show_greeting,
+            "greetingText": &self.config.new_tab.greeting_text,
             "showSearch": self.config.new_tab.show_search,
+            "backgroundMode": format!("{:?}", self.config.new_tab.background_mode).to_lowercase(),
+            "gradientPreset": self.config.new_tab.gradient_preset,
+            "linksColumns": self.config.new_tab.links_columns,
+            "linksShape": format!("{:?}", self.config.new_tab.links_shape).to_lowercase(),
+            "hideCustomizeTrigger": self.config.new_tab.hide_customize_trigger,
             "searchEngine": format!("{:?}", self.config.search.engine),
             "language": &self.config.language,
             "theme": serde_json::from_str::<Value>(&self.theme_tokens_json()).unwrap_or(Value::Null),
         })
         .to_string()
+    }
+
+    /// Add a shortcut to `config.quick_links` (normal mode only) and return updated New Tab state.
+    pub fn add_quick_link(&mut self, title: &str, url: &str) -> String {
+        let t = title.trim();
+        let u = url.trim();
+        let full_url = if u.starts_with("http://") || u.starts_with("https://") {
+            u.to_string()
+        } else {
+            format!("https://{u}")
+        };
+        if !t.is_empty()
+            && full_url.len() > 8
+            && self.config.quick_links.len() < config::MAX_QUICK_LINKS
+            && !self.config.quick_links.iter().any(|q| q.url.eq_ignore_ascii_case(&full_url))
+        {
+            self.config.quick_links.push(config::QuickLink {
+                title: t.chars().take(40).collect(),
+                url: full_url,
+            });
+            self.config.sanitize();
+            self.save_config();
+        }
+        self.new_tab_state_json()
+    }
+
+    /// Remove a shortcut by URL from `config.quick_links` and return updated New Tab state.
+    pub fn remove_quick_link(&mut self, url: &str) -> String {
+        let target = url.trim();
+        let before = self.config.quick_links.len();
+        self.config.quick_links.retain(|q| !q.url.eq_ignore_ascii_case(target));
+        if self.config.quick_links.len() != before {
+            self.save_config();
+        }
+        self.new_tab_state_json()
     }
 
     /// Ranked omnibox suggestions from SQLite history & bookmarks.

@@ -1,12 +1,12 @@
 # Gunwale for Android
 
-Android port of [Hansolox80/gunwale](https://github.com/Hansolox80/gunwale) (`v1.0.0-beta.7.1`, MIT license) preserving Gunwale's core working principle and features:
+Android port of [Hansolox80/gunwale](https://github.com/Hansolox80/gunwale) (MIT license) preserving Gunwale's core working principle and features:
 
 - **Native OS web engine:** Android System `WebView` (zero bundled browser engine).
 - **Real Memory Saver & Energy Saver:** hidden non-audio tabs call `onPause()` and inactive tabs are genuinely **destroyed** (`WebView.destroy()`), keeping `WebView.saveState()` in a bounded in-memory LRU cache only (never written to disk). Sleep evaluation runs on lifecycle transitions + a single cancellable foreground timer (`Handler.postDelayed`, cancelled on `onStop`).
 - **Privacy & Ad/Tracker Blocker:** Gunwale's portable Rust `adblock` (`RuleEngine`), same-site guard, cosmetic CSS hiding, tracking-parameter stripping, HTTPS-Only upgrades (and non-replaying POST `https-warning` interstitial), GPC/DNT headers, and conditional JS shields (0 bytes JS when disabled).
 - **Isolated Private Browsing:** requires `WebViewFeature.MULTI_PROFILE` (`ProfileStore`, Chromium 119+). Zero Gunwale SQLite, session, history, stats, or vault writes. On older WebViews without `MULTI_PROFILE`, Private Browsing shows an update prompt instead of leaking cookies.
-- **Zero-WebView New Tab & Phone/Tablet Responsive UI:** lightweight native `NewTabView` (4-column quick links on phones, centered 6-column grid on tablets) with proper `dp`/`sp` scaling (`85%`–`120%` **UI scale**), **Frosted Glass UI** option (translucent glass cards & blurred ambient backdrops on Android 12+), 1-tap **Refresh / Stop** button, **Desktop / Mobile site** toggle, and responsive 1/2/3-column tab switcher and media sniffer sheets.
+- **Zero-WebView New Tab & Phone/Tablet Responsive UI:** lightweight native `NewTabView` (4-column quick links on phones, centered 6-column grid on tablets) with brand icons, greeting, gradient backgrounds, `+ Add shortcut`, proper `dp`/`sp` scaling (`85%`–`120%` **UI scale**), **Frosted Glass UI** option (translucent glass cards & blurred ambient backdrops on Android 12+), 1-tap **Refresh / Stop** button, **Desktop / Mobile site** toggle, and responsive 1/2/3-column tab switcher and media sniffer sheets.
 - **Embedded internal pages:** Gunwale's own minified HTML/CSS/JS pages (`settings`, `history`, `bookmarks`, `downloads`, `passwords`, `stats`, `about`, `welcome`, `error`, `https-warning`) served from Rust via `shouldInterceptRequest` on `https://gunwale.internal` with origin-scoped `WebViewCompat.addWebMessageListener` IPC and phone/tablet responsive CSS (`ui/mobile/mobile.css`).
 - **Encrypted Vault & Autofill:** lazy AES-256-GCM SQLite vault (`vault.sqlite3`); master key sealed by Android Keystore (`KeystoreVault.kt`); `BiometricPrompt` / device-PIN gate on `gunwale://passwords` when a lock screen is configured. Never stores CVV.
 - **Foreground Downloads:** `DownloadService` (`foregroundServiceType="dataSync"`) staging temporary files in `filesDir/downloads_tmp` and publishing finished files to `MediaStore.Downloads` (API 29+), powered by Gunwale's multi-part Rust Range downloader.
@@ -15,7 +15,7 @@ Android port of [Hansolox80/gunwale](https://github.com/Hansolox80/gunwale) (`v1
 
 ## Download
 
-Grab the latest **signed release APK** (`arm64-v8a` & `x86_64`, v1/v2/v3 signed) and `SHA256SUMS.txt` directly from the [Releases](https://github.com/veDi2523/Browser/releases) page. Previous releases (including `v1.0.0-beta.7.1`) are preserved on the Releases page.
+Grab the latest stable **signed release APK** (`arm64-v8a` & `x86_64`, v2/v3 signed) and `SHA256SUMS.txt` directly from the [Releases](https://github.com/veDi2523/Browser/releases) page. Previous releases remain archived on the Releases page.
 
 Verify the download checksum:
 ```sh

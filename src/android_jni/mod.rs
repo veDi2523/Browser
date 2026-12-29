@@ -217,6 +217,15 @@ fn dispatch_action(core: &mut BrowserCore, action: &str, p: &Value) -> String {
         }
         "themeTokens" => core.theme_tokens_json(),
         "newTabState" => core.new_tab_state_json(),
+        "addQuickLink" => {
+            let title = p.get("title").and_then(Value::as_str).unwrap_or("");
+            let url = p.get("url").and_then(Value::as_str).unwrap_or("");
+            core.add_quick_link(title, url)
+        }
+        "removeQuickLink" => {
+            let url = p.get("url").and_then(Value::as_str).unwrap_or("");
+            core.remove_quick_link(url)
+        }
         "suggestions" => {
             let query = p.get("query").and_then(Value::as_str).unwrap_or("");
             core.omnibox_suggestions_json(query)
