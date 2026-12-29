@@ -9,6 +9,14 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
+    <queries>
+        <package android:name="com.xychr.ghostdownloader" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="ghostdownloader" />
+        </intent>
+    </queries>
+
     <application
         android:name=".GunwaleApp"
         android:allowBackup="false"

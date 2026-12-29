@@ -805,6 +805,7 @@ pub struct Config {
     pub autofill: AutofillPrefs,
     pub tabs: TabsPrefs,
     pub downloads: Downloads,
+    pub ghost_downloader: crate::ghost_downloader::GhostDownloaderConfig,
     pub updates: UpdatePrefs,
     pub quick_links: Vec<QuickLink>,
 }
@@ -829,6 +830,7 @@ impl Default for Config {
             autofill: AutofillPrefs::default(),
             tabs: TabsPrefs::default(),
             downloads: Downloads::default(),
+            ghost_downloader: crate::ghost_downloader::GhostDownloaderConfig::default(),
             updates: UpdatePrefs::default(),
             quick_links: default_quick_links(),
         }
@@ -918,6 +920,7 @@ impl Config {
         // Its button never opened anything, and is gone since 1.0.0-beta.4.
         self.appearance.toolbar_buttons.order.retain(|name| name != "sidePanel");
         self.autofill.sanitize();
+        self.ghost_downloader.sanitize();
         self.startup_pages = self
             .startup_pages
             .iter()

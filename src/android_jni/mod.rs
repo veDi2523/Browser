@@ -284,6 +284,100 @@ fn dispatch_action(core: &mut BrowserCore, action: &str, p: &Value) -> String {
             json!({"ok": true}).to_string()
         }
         "stats" => core.stats_json(),
+        "gd3Config" => core.gd3_config_json(),
+        "gd3SaveConfig" => core.gd3_save_config(p),
+        "gd3SniffMedia" => {
+            let tab_id = p.get("tabId").and_then(Value::as_u64).unwrap_or(0);
+            let url = p.get("url").and_then(Value::as_str).unwrap_or("");
+            let mime = p.get("mime").and_then(Value::as_str).unwrap_or("");
+            let page_url = p.get("pageUrl").and_then(Value::as_str).unwrap_or("");
+            let title = p.get("title").and_then(Value::as_str).unwrap_or("");
+            let added = core.gd3_sniff_media(tab_id, url, mime, page_url, title);
+            json!({"ok": true, "added": added}).to_string()
+        }
+        "gd3ListMedia" => {
+            let tab_id = p.get("tabId").and_then(Value::as_u64).unwrap_or(0);
+            core.gd3_list_media_json(tab_id)
+        }
+        "gd3ClearMedia" => {
+            let tab_id = p.get("tabId").and_then(Value::as_u64).unwrap_or(0);
+            core.gd3_clear_media(tab_id);
+            json!({"ok": true}).to_string()
+        }
+        "gd3IsExternalScheme" => {
+            let url = p.get("url").and_then(Value::as_str).unwrap_or("");
+            json!({
+                "ok": true,
+                "external": crate::ghost_downloader::is_external_download_scheme(url),
+            })
+            .to_string()
+        }
+        "gd3BuildPairRequest" => {
+            let req_id = p.get("requestId").and_then(Value::as_str).unwrap_or("pair-1");
+            let version = p.get("clientVersion").and_then(Value::as_str).unwrap_or("1.0.0");
+            json!({
+                "ok": true,
+                "message": crate::ghost_downloader::pair_request_json(req_id, version),
+            })
+            .to_string()
+        }
+        "gd3BuildHello" => {
+            let req_id = p.get("requestId").and_then(Value::as_str).unwrap_or("hello-1");
+            let version = p.get("clientVersion").and_then(Value::as_str).unwrap_or("1.0.0");
+            let token = p
+                .get("token")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+                .unwrap_or(&core.config.ghost_downloader.pair_token);
+            json!({
+                "ok": true,
+                "message": crate::ghost_downloader::hello_json(req_id, token, version),
+            })
+            .to_string()
+        }
+        "gd3BuildCreateTask" => {
+            let req_id = p.get("requestId").and_then(Value::as_str).unwrap_or("task-1");
+            let source = p.get("source").and_then(Value::as_str).unwrap_or("resource");
+            let url = p.get("url").and_then(Value::as_str).unwrap_or("");
+            let title = p.get("title").and_then(Value::as_str).unwrap_or("");
+            let filename = p.get("filename").and_then(Value::as_str).unwrap_or("");
+            let size = p.get("size").and_then(Value::as_u64).unwrap_or(0);
+            let supports_range = p.get("supportsRange").and_then(Value::as_bool).unwrap_or(false);
+            let draft = p
+                .get("draft")
+                .and_then(Value::as_bool)
+                .unwrap_or(core.config.ghost_downloader.open_as_draft);
+            let user_agent = p.get("userAgent").and_then(Value::as_str).unwrap_or("");
+            let cookie = p.get("cookie").and_then(Value::as_str).unwrap_or("");
+            let referer = p.get("referer").and_then(Value::as_str).unwrap_or("");
+            json!({
+                "ok": true,
+                "message": crate::ghost_downloader::create_task_json(
+                    req_id,
+                    source,
+                    url,
+                    title,
+                    filename,
+                    size,
+                    supports_range,
+                    draft,
+                    user_agent,
+                    cookie,
+                    referer,
+                ),
+            })
+            .to_string()
+        }
+        "gd3BuildTaskAction" => {
+            let req_id = p.get("requestId").and_then(Value::as_str).unwrap_or("act-1");
+            let task_id = p.get("taskId").and_then(Value::as_str).unwrap_or("");
+            let act = p.get("action").and_then(Value::as_str).unwrap_or("");
+            json!({
+                "ok": true,
+                "message": crate::ghost_downloader::task_action_json(req_id, task_id, act),
+            })
+            .to_string()
+        }
         _ => json!({"ok": false, "error": format!("unknown action: {action}")}).to_string(),
     }
 }

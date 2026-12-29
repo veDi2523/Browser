@@ -36,7 +36,9 @@ class TabWebViewManager(
     private val onProgress: (tabId: Long, progress: Int) -> Unit,
     private val onTitle: (tabId: Long, title: String) -> Unit,
     private val onFileChooser: (android.webkit.ValueCallback<Array<android.net.Uri>>?, android.webkit.WebChromeClient.FileChooserParams?) -> Boolean,
-    private val onFullscreenToggle: (android.view.View?, android.webkit.WebChromeClient.CustomViewCallback?) -> Unit
+    private val onFullscreenToggle: (android.view.View?, android.webkit.WebChromeClient.CustomViewCallback?) -> Unit,
+    private val onMediaDetected: (tabId: Long) -> Unit = {},
+    private val onExternalDownload: (tabId: Long, isPrivate: Boolean, url: String) -> Unit = { _, _, _ -> }
 ) {
     companion object {
         const val PRIVATE_PROFILE_NAME = "gunwale_ephemeral_private"
@@ -177,7 +179,9 @@ class TabWebViewManager(
             },
             onExternalRedirect = { targetUrl ->
                 wv.post { wv.loadUrl(targetUrl) }
-            }
+            },
+            onMediaDetected = onMediaDetected,
+            onExternalDownload = onExternalDownload
         )
 
         wv.webChromeClient = GunwaleChromeClient(

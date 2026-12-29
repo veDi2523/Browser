@@ -20,6 +20,7 @@ pub mod downloader;
 pub mod downloads;
 pub mod energy;
 pub mod favicons;
+pub mod ghost_downloader;
 pub mod i18n;
 pub mod ipc;
 pub mod loads;

@@ -174,6 +174,7 @@ pub struct BrowserCore {
     temp_allowed_adblock: HashSet<String>,
     private_temp_allowed_http: HashSet<String>,
     private_temp_allowed_adblock: HashSet<String>,
+    sniffed_media: HashMap<TabId, Vec<crate::ghost_downloader::MediaCandidate>>,
     dialogs: HashMap<TabId, DialogGuard>,
     #[cfg(test)]
     origin_instant: Instant,
@@ -276,6 +277,7 @@ impl BrowserCore {
             temp_allowed_adblock: HashSet::new(),
             private_temp_allowed_http: HashSet::new(),
             private_temp_allowed_adblock: HashSet::new(),
+            sniffed_media: HashMap::new(),
             dialogs: HashMap::new(),
             #[cfg(test)]
             origin_instant: now,
@@ -388,6 +390,7 @@ impl BrowserCore {
             self.private_temp_allowed_adblock.clear();
         }
         self.dialogs.remove(&id);
+        self.sniffed_media.remove(&id);
         let _ = self.tabs.close(id, now);
         self.list_tabs_json()
     }
@@ -400,6 +403,7 @@ impl BrowserCore {
         let now = self.now_instant();
         for id in ids {
             self.dialogs.remove(&id);
+            self.sniffed_media.remove(&id);
             let _ = self.tabs.close(id, now);
         }
         self.list_tabs_json()
@@ -505,6 +509,7 @@ impl BrowserCore {
         if let Some(tab) = self.tabs.get_mut(tab_id) {
             tab.blocked = 0;
         }
+        self.sniffed_media.remove(&tab_id);
         self.dialogs.entry(tab_id).or_default().new_page();
     }
 
@@ -1265,6 +1270,81 @@ impl BrowserCore {
         let _ = owner_only::create_dir(dir);
     }
 
+    // --- Ghost Downloader 3 companion integration ---------------------------
+
+    /// Return current Ghost Downloader 3 preferences JSON (never exposes `pairToken`).
+    pub fn gd3_config_json(&self) -> String {
+        json!({
+            "ok": true,
+            "enabled": self.config.ghost_downloader.enabled,
+            "autoHandoffDownloads": self.config.ghost_downloader.auto_handoff_downloads,
+            "openAsDraft": self.config.ghost_downloader.open_as_draft,
+            "port": self.config.ghost_downloader.port,
+            "paired": !self.config.ghost_downloader.pair_token.is_empty(),
+            "candidatePorts": crate::ghost_downloader::CANDIDATE_PORTS,
+        })
+        .to_string()
+    }
+
+    /// Update Ghost Downloader 3 preferences and persist `config.json`.
+    pub fn gd3_save_config(&mut self, patch: &Value) -> String {
+        let cfg = &mut self.config.ghost_downloader;
+        if let Some(v) = patch.get("enabled").and_then(Value::as_bool) {
+            cfg.enabled = v;
+        }
+        if let Some(v) = patch.get("autoHandoffDownloads").and_then(Value::as_bool) {
+            cfg.auto_handoff_downloads = v;
+        }
+        if let Some(v) = patch.get("openAsDraft").and_then(Value::as_bool) {
+            cfg.open_as_draft = v;
+        }
+        if let Some(v) = patch.get("port").and_then(Value::as_u64) {
+            cfg.port = v.min(u16::MAX as u64) as u16;
+        }
+        if let Some(v) = patch.get("pairToken").and_then(Value::as_str) {
+            cfg.pair_token = v.trim().to_string();
+        }
+        cfg.sanitize();
+        self.save_config();
+        self.gd3_config_json()
+    }
+
+    /// Passively record a sniffed media resource for `tab_id` if classified as media.
+    /// In-memory only: cleared on navigation/close and never written to disk.
+    pub fn gd3_sniff_media(&mut self, tab_id: TabId, url: &str, mime: &str, page_url: &str, title: &str) -> bool {
+        let Some(kind) = crate::ghost_downloader::classify_media(url, mime) else {
+            return false;
+        };
+        let list = self.sniffed_media.entry(tab_id).or_default();
+        crate::ghost_downloader::record_media(
+            list,
+            crate::ghost_downloader::MediaCandidate {
+                url: url.to_string(),
+                kind: kind.to_string(),
+                mime: mime.to_string(),
+                title: title.to_string(),
+                page_url: page_url.to_string(),
+                size: 0,
+            },
+        )
+    }
+
+    /// List sniffed media candidates for `tab_id` as JSON.
+    pub fn gd3_list_media_json(&self, tab_id: TabId) -> String {
+        let items = self.sniffed_media.get(&tab_id).map(Vec::as_slice).unwrap_or(&[]);
+        json!({
+            "ok": true,
+            "count": items.len(),
+            "items": items,
+        })
+        .to_string()
+    }
+
+    /// Clear sniffed media list for `tab_id`.
+    pub fn gd3_clear_media(&mut self, tab_id: TabId) {
+        self.sniffed_media.remove(&tab_id);
+    }
+
     #[cfg(test)]
     pub fn set_https_only_for_test(&mut self, enabled: bool) {
         self.config.privacy.https_only = enabled;
@@ -1679,5 +1759,45 @@ mod tests {
         assert!(resume_download(42));
         assert!(cancel_download(42));
         assert!(!cancel_download(42), "removed control must return false");
+    }
+
+    #[test]
+    fn gd3_core_redacts_token_and_clears_sniffed_media() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = test_core(dir.path());
+        let saved: Value = serde_json::from_str(&core.gd3_save_config(&json!({
+            "enabled": true,
+            "autoHandoffDownloads": true,
+            "openAsDraft": true,
+            "port": 24370,
+            "pairToken": "super-secret-pair-token",
+        })))
+        .unwrap();
+        assert_eq!(saved["paired"], true);
+        assert_eq!(saved["port"], 24370);
+        assert!(saved.get("pairToken").is_none(), "pairToken must not leak in gd3_config_json");
+
+        let tab = core.new_tab(Some("https://video.example/watch"), false);
+        assert!(core.gd3_sniff_media(
+            tab,
+            "https://cdn.example/master.m3u8",
+            "application/vnd.apple.mpegurl",
+            "https://video.example/watch",
+            "Demo",
+        ));
+        assert!(!core.gd3_sniff_media(
+            tab,
+            "https://cdn.example/seg_1.ts",
+            "video/mp2t",
+            "https://video.example/watch",
+            "Demo",
+        ));
+        let listed: Value = serde_json::from_str(&core.gd3_list_media_json(tab)).unwrap();
+        assert_eq!(listed["count"], 1);
+        assert_eq!(listed["items"][0]["kind"], "m3u8");
+
+        core.on_page_started(tab, "https://other.example/");
+        let after_nav: Value = serde_json::from_str(&core.gd3_list_media_json(tab)).unwrap();
+        assert_eq!(after_nav["count"], 0);
     }
 }

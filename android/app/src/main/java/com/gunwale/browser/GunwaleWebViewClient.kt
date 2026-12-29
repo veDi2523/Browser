@@ -25,7 +25,9 @@ class GunwaleWebViewClient(
     private val isPrivate: Boolean,
     private val onPageStartedCb: (String) -> Unit,
     private val onPageFinishedCb: (WebView, String) -> Unit,
-    private val onExternalRedirect: (String) -> Unit
+    private val onExternalRedirect: (String) -> Unit,
+    private val onMediaDetected: (tabId: Long) -> Unit = {},
+    private val onExternalDownload: (tabId: Long, isPrivate: Boolean, url: String) -> Unit = { _, _, _ -> }
 ) : WebViewClient() {
 
     @Volatile
@@ -136,7 +138,26 @@ class GunwaleWebViewClient(
                     ByteArrayInputStream(ByteArray(0))
                 )
             }
-            else -> null
+            else -> {
+                if (!req.isForMainFrame) {
+                    val mimeHint = GhostDownloaderClient.sniffMimeHint(url, dest, accept)
+                    if (mimeHint != null) {
+                        val sniffRes = NativeBridge.call(
+                            "gd3SniffMedia",
+                            org.json.JSONObject()
+                                .put("tabId", tabId)
+                                .put("url", url)
+                                .put("mime", mimeHint)
+                                .put("pageUrl", firstParty)
+                                .put("title", "")
+                        )
+                        if (sniffRes.optBoolean("added", false)) {
+                            onMediaDetected(tabId)
+                        }
+                    }
+                }
+                null
+            }
         }
     }
 
@@ -172,6 +193,10 @@ class GunwaleWebViewClient(
         }
 
         if (scheme != "http" && scheme != "https" && scheme != "about" && scheme != "data" && scheme != "blob") {
+            if (GhostDownloaderClient.isExternalDownloadScheme(url)) {
+                onExternalDownload(tabId, isPrivate, url)
+                return true
+            }
             return try {
                 val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

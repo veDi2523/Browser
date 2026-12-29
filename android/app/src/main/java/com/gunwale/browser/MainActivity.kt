@@ -18,9 +18,12 @@ import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -50,6 +53,7 @@ class MainActivity : AppCompatActivity() {
     private var activeIsPrivate: Boolean = false
     private var activeDisplayUrl: String = "gunwale://newtab"
     private var activeBlockedCount: Int = 0
+    private var activeMediaCount: Int = 0
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var customView: View? = null
@@ -116,7 +120,24 @@ class MainActivity : AppCompatActivity() {
                 }
                 runCatching { filePickerLauncher.launch(intent) }.isSuccess
             },
-            onFullscreenToggle = { view, cb -> runOnUiThread { toggleFullscreen(view, cb) } }
+            onFullscreenToggle = { view, cb -> runOnUiThread { toggleFullscreen(view, cb) } },
+            onMediaDetected = { tabId ->
+                runOnUiThread {
+                    if (tabId == activeTabId) {
+                        val prev = activeMediaCount
+                        activeMediaCount = NativeBridge.call(
+                            "gd3ListMedia",
+                            JSONObject().put("tabId", tabId)
+                        ).optInt("count", 0)
+                        if (prev == 0 && activeMediaCount > 0) {
+                            Toast.makeText(this, "Media detected — open Menu → Detected media", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onExternalDownload = { tabId, isPrivate, url ->
+                runOnUiThread { handleExternalDownload(tabId, isPrivate, url) }
+            }
         )
 
         buildLayout()
@@ -437,6 +458,11 @@ class MainActivity : AppCompatActivity() {
         }
         chromeBar.setUrl(activeDisplayUrl, activeIsPrivate, activeBlockedCount)
         chromeBar.setTabCount(tabs.length(), activeIsPrivate)
+        activeMediaCount = if (activeTabId >= 0) {
+            NativeBridge.call("gd3ListMedia", JSONObject().put("tabId", activeTabId)).optInt("count", 0)
+        } else {
+            0
+        }
     }
 
     private fun openTabSwitcher() {
@@ -489,10 +515,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun showOverflowMenu() {
         val popup = PopupMenu(this, chromeBar, Gravity.END)
+        val mediaLabel = if (activeMediaCount > 0) "Detected media ($activeMediaCount)" else "Detected media"
         val items = listOf(
             "New tab", "New private tab", "Bookmark page",
             "Bookmarks", "History", "Downloads", "Passwords",
-            "Statistics", "Reload", "Share", "Settings", "About"
+            "Statistics", mediaLabel, "Send page to GD3",
+            "Ghost Downloader 3", "Reload", "Share", "Settings", "About"
         )
         items.forEachIndexed { idx, label -> popup.menu.add(0, idx, idx, label) }
         popup.setOnMenuItemClickListener { item ->
@@ -513,20 +541,279 @@ class MainActivity : AppCompatActivity() {
                 5 -> openInternalPage("downloads")
                 6 -> openInternalPage("passwords")
                 7 -> openInternalPage("stats")
-                8 -> tabManager.getAwake(activeTabId)?.reload()
-                9 -> {
+                8 -> openMediaSniffer()
+                9 -> sendCurrentPageToGd3()
+                10 -> showGd3SettingsDialog()
+                11 -> tabManager.getAwake(activeTabId)?.reload()
+                12 -> {
                     val share = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, activeDisplayUrl)
                     }
                     startActivity(Intent.createChooser(share, "Share link"))
                 }
-                10 -> openInternalPage("settings")
-                11 -> openInternalPage("about")
+                13 -> openInternalPage("settings")
+                14 -> openInternalPage("about")
             }
             true
         }
         popup.show()
+    }
+
+    private fun cookieForTab(isPrivate: Boolean, url: String): String? {
+        return if (isPrivate && tabManager.supportsPrivateMode()) {
+            runCatching {
+                ProfileStore.getInstance().getProfile(TabWebViewManager.PRIVATE_PROFILE_NAME)?.cookieManager?.getCookie(url)
+            }.getOrNull()
+        } else {
+            CookieManager.getInstance().getCookie(url)
+        }
+    }
+
+    private fun openMediaSniffer() {
+        val list = NativeBridge.call("gd3ListMedia", JSONObject().put("tabId", activeTabId))
+        val items = list.optJSONArray("items") ?: JSONArray()
+        val gd3Installed = GhostDownloaderClient.isInstalled(this)
+        val tabUrl = activeDisplayUrl
+        val tabId = activeTabId
+        val isPrivate = activeIsPrivate
+        val ua = tabManager.getAwake(tabId)?.settings?.userAgentString.orEmpty()
+
+        MediaSnifferSheet(
+            context = this,
+            onSendToGd3 = { mediaUrl, kind, title ->
+                val cookie = cookieForTab(isPrivate, mediaUrl).orEmpty()
+                val source = if (kind == "m3u8" || kind == "dash") "page_media" else "resource"
+                confirmPrivateGd3Handoff(isPrivate, title) {
+                    sendToGd3WithFeedback(
+                        source = source,
+                        url = mediaUrl,
+                        title = title,
+                        userAgent = ua,
+                        cookie = cookie,
+                        referer = tabUrl
+                    )
+                }
+            },
+            onDownloadBuiltIn = { mediaUrl, mime, title ->
+                confirmAndStartDownload(tabId, isPrivate, mediaUrl, ua, "", mime, forceBuiltIn = true)
+            },
+            onSendCurrentPage = { sendCurrentPageToGd3() },
+            onClear = {
+                NativeBridge.call("gd3ClearMedia", JSONObject().put("tabId", tabId))
+                activeMediaCount = 0
+                Toast.makeText(this, "Cleared detected media", Toast.LENGTH_SHORT).show()
+            },
+            onOpenSettings = { showGd3SettingsDialog() }
+        ).show(items, isPrivate, gd3Installed, tabUrl)
+    }
+
+    private fun sendCurrentPageToGd3() {
+        val url = activeDisplayUrl
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            Toast.makeText(this, "Open a web page first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val title = tabManager.getAwake(activeTabId)?.title ?: url
+        val ua = tabManager.getAwake(activeTabId)?.settings?.userAgentString.orEmpty()
+        val cookie = cookieForTab(activeIsPrivate, url).orEmpty()
+        confirmPrivateGd3Handoff(activeIsPrivate, title) {
+            sendToGd3WithFeedback(
+                source = "page_media",
+                url = url,
+                title = title,
+                userAgent = ua,
+                cookie = cookie,
+                referer = url
+            )
+        }
+    }
+
+    private fun handleExternalDownload(tabId: Long, isPrivate: Boolean, url: String) {
+        val scheme = runCatching { Uri.parse(url).scheme?.lowercase() }.getOrNull().orEmpty()
+        val gd3Cfg = GhostDownloaderClient.getConfig()
+        val gd3Installed = GhostDownloaderClient.isInstalled(this)
+        val launch = {
+            if (gd3Cfg.enabled && gd3Installed) {
+                sendToGd3WithFeedback(
+                    source = "download",
+                    url = url,
+                    title = url.take(80),
+                    referer = tabManager.getAwake(tabId)?.url.orEmpty()
+                )
+            } else if (!GhostDownloaderClient.handoffIntent(this, url)) {
+                AlertDialog.Builder(this)
+                    .setTitle("External download link ($scheme)")
+                    .setMessage("Install Ghost Downloader 3 to handle magnet, ed2k, thunder, flashget, qqdl, and FTP links directly from Gunwale.")
+                    .setPositiveButton("Open GD3 Releases") { _, _ ->
+                        openNewTab(isPrivate = false, url = "https://github.com/xiaoyouchr/ghost-downloader-3/releases")
+                    }
+                    .setNegativeButton("Close", null)
+                    .show()
+            }
+        }
+        confirmPrivateGd3Handoff(isPrivate, "$scheme link", launch)
+    }
+
+    private fun confirmPrivateGd3Handoff(isPrivate: Boolean, label: String, onProceed: () -> Unit) {
+        if (!isPrivate) {
+            onProceed()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Private Mode — External App")
+            .setMessage("Sending \"$label\" to Ghost Downloader 3 passes this URL (and session cookies, if any) outside Gunwale's isolated Private profile. Continue?")
+            .setPositiveButton("Send to GD3") { _, _ -> onProceed() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun sendToGd3WithFeedback(
+        source: String,
+        url: String,
+        title: String,
+        filename: String = "",
+        userAgent: String = "",
+        cookie: String = "",
+        referer: String = "",
+        onUnavailable: (() -> Unit)? = null
+    ) {
+        GhostDownloaderClient.sendTask(
+            context = this,
+            source = source,
+            url = url,
+            title = title,
+            filename = filename,
+            userAgent = userAgent,
+            cookie = cookie,
+            referer = referer,
+            onResult = { res ->
+                runOnUiThread {
+                    when (res) {
+                        is GhostDownloaderClient.SendResult.RpcAccepted -> {
+                            val msg = if (res.draft) "Queued in GD3 Draft" else "Sent to Ghost Downloader 3"
+                            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                        }
+                        is GhostDownloaderClient.SendResult.IntentLaunched -> {
+                            Toast.makeText(this, "Opened in Ghost Downloader 3", Toast.LENGTH_SHORT).show()
+                        }
+                        is GhostDownloaderClient.SendResult.Unavailable -> {
+                            if (onUnavailable != null) {
+                                onUnavailable()
+                            } else {
+                                Toast.makeText(this, res.reason, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    private fun showGd3SettingsDialog() {
+        val cfg = GhostDownloaderClient.getConfig()
+        val installed = GhostDownloaderClient.isInstalled(this)
+        val pad = (resources.displayMetrics.density * 16).toInt()
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        val statusTv = TextView(this).apply {
+            val instLabel = if (installed) "Installed" else "Not installed"
+            val pairLabel = if (cfg.paired) "Paired (port ${cfg.port})" else "Not paired (Intent fallback active)"
+            text = "Status: $instLabel · $pairLabel"
+            setPadding(0, 0, 0, pad / 2)
+        }
+        val enableBox = CheckBox(this).apply {
+            text = "Enable Ghost Downloader 3 integration"
+            isChecked = cfg.enabled
+        }
+        val autoBox = CheckBox(this).apply {
+            text = "Auto-handoff downloads to GD3 (fallback to built-in)"
+            isChecked = cfg.autoHandoffDownloads
+        }
+        val draftBox = CheckBox(this).apply {
+            text = "Open handed-off tasks as Draft in GD3"
+            isChecked = cfg.openAsDraft
+        }
+        val portLabel = TextView(this).apply {
+            text = "Preferred loopback port (14370 / 24370 / 34370 / 44370 / 38370):"
+            setPadding(0, pad / 2, 0, 0)
+        }
+        val portInput = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setText(cfg.port.toString())
+        }
+        val pairBtn = android.widget.Button(this).apply {
+            text = if (cfg.paired) "Re-pair with GD3" else "Pair with GD3"
+            isEnabled = installed
+            setOnClickListener {
+                statusTv.text = "Status: Pairing with Ghost Downloader 3…"
+                GhostDownloaderClient.pair(this@MainActivity) { result ->
+                    runOnUiThread {
+                        when (result) {
+                            is GhostDownloaderClient.PairResult.Paired -> {
+                                portInput.setText(result.port.toString())
+                                statusTv.text = "Status: Installed · Paired (port ${result.port})"
+                                Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_SHORT).show()
+                            }
+                            is GhostDownloaderClient.PairResult.Failed -> {
+                                statusTv.text = "Status: ${result.reason}"
+                                Toast.makeText(this@MainActivity, result.reason, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val wakeBtn = android.widget.Button(this).apply {
+            text = "Wake GD3"
+            isEnabled = installed
+            setOnClickListener {
+                val ok = GhostDownloaderClient.wakeApp(this@MainActivity)
+                Toast.makeText(
+                    this@MainActivity,
+                    if (ok) "Waking Ghost Downloader 3…" else "Could not wake Ghost Downloader 3",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        val unpairBtn = android.widget.Button(this).apply {
+            text = "Unpair"
+            isEnabled = cfg.paired
+            setOnClickListener {
+                GhostDownloaderClient.saveConfig(pairToken = "")
+                statusTv.text = "Status: ${if (installed) "Installed" else "Not installed"} · Not paired"
+                isEnabled = false
+            }
+        }
+
+        container.addView(statusTv)
+        container.addView(enableBox)
+        container.addView(autoBox)
+        container.addView(draftBox)
+        container.addView(portLabel)
+        container.addView(portInput)
+        container.addView(pairBtn)
+        container.addView(wakeBtn)
+        container.addView(unpairBtn)
+
+        AlertDialog.Builder(this)
+            .setTitle("Ghost Downloader 3")
+            .setView(ScrollView(this).apply { addView(container) })
+            .setPositiveButton("Save") { _, _ ->
+                val p = portInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: cfg.port
+                GhostDownloaderClient.saveConfig(
+                    enabled = enableBox.isChecked,
+                    autoHandoffDownloads = autoBox.isChecked,
+                    openAsDraft = draftBox.isChecked,
+                    port = p
+                )
+                Toast.makeText(this, "GD3 settings saved", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun confirmAndStartDownload(
@@ -535,31 +822,61 @@ class MainActivity : AppCompatActivity() {
         url: String,
         userAgent: String,
         contentDisposition: String,
-        mime: String
+        mime: String,
+        forceBuiltIn: Boolean = false
     ) {
         val fileName = URLUtil.guessFileName(url, contentDisposition, mime)
-        val cookie = if (isPrivate && tabManager.supportsPrivateMode()) {
-            runCatching {
-                ProfileStore.getInstance().getProfile(TabWebViewManager.PRIVATE_PROFILE_NAME)?.cookieManager?.getCookie(url)
-            }.getOrNull()
-        } else {
-            CookieManager.getInstance().getCookie(url)
-        }
-        val startFn = {
-            DownloadService.enqueue(this, tabId, isPrivate, url, fileName, mime, userAgent, cookie)
-            if (!isPrivate) {
-                Toast.makeText(this, "Downloading $fileName…", Toast.LENGTH_SHORT).show()
+        val cookie = cookieForTab(isPrivate, url)
+        val referer = tabManager.getAwake(tabId)?.url.orEmpty()
+        val startBuiltIn = {
+            runWithStoragePermission {
+                DownloadService.enqueue(this, tabId, isPrivate, url, fileName, mime, userAgent, cookie)
+                if (!isPrivate) {
+                    Toast.makeText(this, "Downloading $fileName…", Toast.LENGTH_SHORT).show()
+                }
             }
         }
+        val gd3Cfg = GhostDownloaderClient.getConfig()
+        val useGd3Option = !forceBuiltIn && gd3Cfg.enabled && GhostDownloaderClient.isInstalled(this)
+        val sendToGd3 = {
+            sendToGd3WithFeedback(
+                source = "download",
+                url = url,
+                title = fileName,
+                filename = fileName,
+                userAgent = userAgent,
+                cookie = cookie.orEmpty(),
+                referer = referer,
+                onUnavailable = {
+                    Toast.makeText(this, "GD3 unavailable — falling back to built-in downloader", Toast.LENGTH_SHORT).show()
+                    startBuiltIn()
+                }
+            )
+        }
+
         if (isPrivate) {
-            AlertDialog.Builder(this)
+            val builder = AlertDialog.Builder(this)
                 .setTitle("Download in Private Mode")
-                .setMessage("\"$fileName\" will remain saved on your device even after you close private tabs. Gunwale will not log it in Downloads history or stats.")
-                .setPositiveButton("Download") { _, _ -> runWithStoragePermission(startFn) }
+                .setMessage("\"$fileName\" will remain saved on your device even after you close private tabs. Gunwale will not log it in Downloads history or stats." +
+                    if (useGd3Option) "\n\nNote: Sending to Ghost Downloader 3 shares this URL and cookies outside Gunwale's Private profile." else "")
+                .setPositiveButton("Built-in") { _, _ -> startBuiltIn() }
+                .setNegativeButton("Cancel", null)
+            if (useGd3Option) {
+                builder.setNeutralButton("Send to GD3") { _, _ -> sendToGd3() }
+            }
+            builder.show()
+        } else if (useGd3Option && gd3Cfg.autoHandoffDownloads) {
+            sendToGd3()
+        } else if (useGd3Option) {
+            AlertDialog.Builder(this)
+                .setTitle("Download \"$fileName\"")
+                .setMessage("Choose which downloader to use.")
+                .setPositiveButton("Built-in") { _, _ -> startBuiltIn() }
+                .setNeutralButton("Ghost Downloader 3") { _, _ -> sendToGd3() }
                 .setNegativeButton("Cancel", null)
                 .show()
         } else {
-            runWithStoragePermission(startFn)
+            startBuiltIn()
         }
     }
 
