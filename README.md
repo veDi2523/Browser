@@ -15,7 +15,7 @@ Android port of [Hansolox80/gunwale](https://github.com/Hansolox80/gunwale) (`v1
 
 ## Download
 
-Grab the latest installable APK (`arm64-v8a` & `x86_64`) and `SHA256SUMS.txt` directly from the [Releases](https://github.com/veDi2523/Browser/releases) page.
+Grab the latest **signed release APK** (`arm64-v8a` & `x86_64`, v1/v2/v3 signed) and `SHA256SUMS.txt` directly from the [Releases](https://github.com/veDi2523/Browser/releases) page. Previous releases (including `v1.0.0-beta.7.1`) are preserved on the Releases page.
 
 Verify the download checksum:
 ```sh

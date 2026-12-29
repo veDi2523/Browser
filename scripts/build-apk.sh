@@ -18,17 +18,25 @@ rustup target add aarch64-linux-android x86_64-linux-android >/dev/null
 echo "==> Cross-compiling libgunwale_core.so (arm64-v8a, x86_64)..."
 cargo ndk -t arm64-v8a -t x86_64 -o "$ROOT/android/app/src/main/jniLibs" build --release --lib
 
-echo "==> Building debug APK with Gradle..."
+BUILD_TYPE="${BUILD_TYPE:-debug}"
+if [[ "$BUILD_TYPE" == "release" ]]; then
+  GRADLE_TASK="assembleRelease"
+  APK="$ROOT/android/app/build/outputs/apk/release/app-release.apk"
+else
+  GRADLE_TASK="assembleDebug"
+  APK="$ROOT/android/app/build/outputs/apk/debug/app-debug.apk"
+fi
+
+echo "==> Building ${BUILD_TYPE} APK with Gradle (${GRADLE_TASK})..."
 (
   cd "$ROOT/android"
   if [[ -x ./gradlew ]]; then
-    ./gradlew assembleDebug
+    ./gradlew "$GRADLE_TASK"
   else
-    gradle assembleDebug
+    gradle "$GRADLE_TASK"
   fi
 )
 
-APK="$ROOT/android/app/build/outputs/apk/debug/app-debug.apk"
 if [[ -f "$APK" ]]; then
   echo "==> Built APK: $APK"
   ls -lh "$APK"
