@@ -12,6 +12,15 @@ Android port of [Hansolox80/gunwale](https://github.com/Hansolox80/gunwale) (`v1
 - **Foreground Downloads:** `DownloadService` (`foregroundServiceType="dataSync"`) staging temporary files in `filesDir/downloads_tmp` and publishing finished files to `MediaStore.Downloads` (API 29+).
 - **4-language i18n:** `en`, `pt-BR`, `fr`, `ru` with exact key parity tests.
 
+## Download
+
+Grab the latest installable APK (`arm64-v8a` & `x86_64`) and `SHA256SUMS.txt` directly from the [Releases](https://github.com/veDi2523/Browser/releases) page.
+
+Verify the download checksum:
+```sh
+sha256sum -c SHA256SUMS.txt
+```
+
 ## Building
 
 Prerequisites:
