@@ -436,8 +436,10 @@ pub struct Appearance {
     pub toolbar_buttons: ToolbarButtons,
     pub bookmarks_bar_mode: BookmarksBarMode,
     pub ui_font: UiFont,
-    /// Percentage: 90, 95, 100, 105, 110.
+    /// Percentage: 85..=125 in 5% steps (default 100).
     pub ui_scale: u32,
+    /// Enable translucent frosted-glass chrome and card surfaces.
+    pub frosted_glass: bool,
     pub motion: MotionLevel,
     pub web_font_size: WebFontSize,
     pub web_fonts: WebFonts,
@@ -477,6 +479,7 @@ impl Default for Appearance {
             bookmarks_bar_mode: BookmarksBarMode::NewTab,
             ui_font: UiFont::default(),
             ui_scale: 100,
+            frosted_glass: false,
             motion: MotionLevel::default(),
             web_font_size: WebFontSize::default(),
             web_fonts: WebFonts::default(),
@@ -890,13 +893,7 @@ impl Config {
         if !self.appearance.layout.is_sidebar() {
             self.appearance.layout_before_sidebar = None;
         }
-        self.appearance.ui_scale = match self.appearance.ui_scale {
-            0..=92 => 90,
-            93..=97 => 95,
-            98..=102 => 100,
-            103..=107 => 105,
-            _ => 110,
-        };
+        self.appearance.ui_scale = (self.appearance.ui_scale.clamp(85, 125) + 2) / 5 * 5;
         // Keep legacy booleans & new modular fields aligned.
         self.appearance.show_home_button = self.appearance.toolbar_buttons.home;
         self.appearance.show_memory_indicator = self.appearance.toolbar_buttons.sleep_indicator;

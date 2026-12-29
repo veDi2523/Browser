@@ -299,11 +299,19 @@ fn dispatch_action(core: &mut BrowserCore, action: &str, p: &Value) -> String {
             let tab_id = p.get("tabId").and_then(Value::as_u64).unwrap_or(0);
             core.gd3_list_media_json(tab_id)
         }
+        "gd3UpdateMediaSize" => {
+            let tab_id = p.get("tabId").and_then(Value::as_u64).unwrap_or(0);
+            let url = p.get("url").and_then(Value::as_str).unwrap_or("");
+            let size = p.get("size").and_then(Value::as_u64).unwrap_or(0);
+            let updated = core.gd3_update_media_size(tab_id, url, size);
+            json!({"ok": true, "updated": updated}).to_string()
+        }
         "gd3ClearMedia" => {
             let tab_id = p.get("tabId").and_then(Value::as_u64).unwrap_or(0);
             core.gd3_clear_media(tab_id);
             json!({"ok": true}).to_string()
         }
+        "setUiPrefs" => core.set_ui_prefs(p),
         "gd3IsExternalScheme" => {
             let url = p.get("url").and_then(Value::as_str).unwrap_or("");
             json!({

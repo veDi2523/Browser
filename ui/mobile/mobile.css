@@ -1,11 +1,30 @@
-/* Gunwale Android touch-responsive overrides for embedded internal pages. */
-@media (max-width: 720px) {
-  html, body {
-    overflow-x: hidden;
-    -webkit-text-size-adjust: 100%;
-    padding-bottom: env(safe-area-inset-bottom, 16px);
-  }
+/* Gunwale Android phone & tablet responsive overrides for embedded internal pages. */
+html, body {
+  overflow-x: hidden;
+  -webkit-text-size-adjust: 100%;
+  padding-bottom: env(safe-area-inset-bottom, 16px);
+}
 
+button,
+select,
+input[type="text"],
+input[type="search"],
+input[type="url"],
+input[type="password"] {
+  touch-action: manipulation;
+}
+
+/* Hide desktop-only controls that have no Android equivalent */
+[data-desktop-only],
+#btn-uninstall,
+#section-autostart,
+#row-autostart,
+#row-capture-videos {
+  display: none !important;
+}
+
+/* Phones & compact split-screen windows */
+@media (max-width: 720px) {
   .settings-layout,
   .stats-layout,
   .list-page,
@@ -46,7 +65,6 @@
   input[type="password"] {
     min-height: 44px;
     font-size: 15px;
-    touch-action: manipulation;
   }
 
   .settings-content,
@@ -78,13 +96,37 @@
   .theme-grid {
     grid-template-columns: 1fr !important;
   }
+}
 
-  /* Hide desktop-only controls that have no Android equivalent */
-  [data-desktop-only],
-  #btn-uninstall,
-  #section-autostart,
-  #row-autostart,
-  #row-capture-videos {
-    display: none !important;
+/* Tablets & wide landscape screens */
+@media (min-width: 721px) {
+  .settings-layout,
+  .stats-layout,
+  .list-page,
+  .open-page,
+  .welcome-shell {
+    max-width: 980px !important;
+    margin: 0 auto !important;
+    padding: 20px 24px !important;
+    box-sizing: border-box;
+  }
+
+  .settings-nav button,
+  .page-nav a,
+  .page-nav button,
+  button,
+  select {
+    min-height: 40px;
+  }
+
+  .stats-grid,
+  .card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 14px !important;
+  }
+
+  .theme-grid {
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)) !important;
+    gap: 12px !important;
   }
 }

@@ -54,6 +54,7 @@ class MainActivity : AppCompatActivity() {
     private var activeDisplayUrl: String = "gunwale://newtab"
     private var activeBlockedCount: Int = 0
     private var activeMediaCount: Int = 0
+    private var uiThemeState: UiThemeState = UiThemeState()
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var customView: View? = null
@@ -171,15 +172,25 @@ class MainActivity : AppCompatActivity() {
             context = this,
             onSubmit = { q -> submitInput(q) },
             onShieldTap = { showShieldDialog() },
+            onRefreshTap = { reloadOrStopActiveTab() },
             onTabSwitcherTap = { openTabSwitcher() },
             onMenuTap = { showOverflowMenu() },
-            onQueryChanged = { q -> updateSuggestions(q) }
+            onQueryChanged = { q -> updateSuggestions(q) },
+            onBackTap = {
+                val wv = tabManager.getAwake(activeTabId)
+                if (wv != null && wv.canGoBack()) wv.goBack()
+            },
+            onForwardTap = {
+                val wv = tabManager.getAwake(activeTabId)
+                if (wv != null && wv.canGoForward()) wv.goForward()
+            },
+            onDesktopToggle = { toggleDesktopSite() }
         )
 
         suggestionsBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#171A21"))
             visibility = View.GONE
+            elevation = UiStyle.dp(this@MainActivity, 6).toFloat()
         }
 
         contentFrame = FrameLayout(this)
@@ -209,8 +220,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyTheme(tokens: JSONObject) {
-        val bg = runCatching { Color.parseColor(tokens.optString("bg", "#0D0F12")) }.getOrDefault(Color.parseColor("#0D0F12"))
-        val dark = tokens.optBoolean("dark", true)
+        val state = UiThemeState.fromJson(tokens)
+        uiThemeState = state
+        val bg = state.bgColor
+        val dark = state.dark
         rootLayout.setBackgroundColor(bg)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             @Suppress("DEPRECATION")
@@ -223,7 +236,41 @@ class MainActivity : AppCompatActivity() {
             isAppearanceLightNavigationBars = !dark
         }
         chromeBar.applyTheme(tokens)
+        suggestionsBox.background = UiStyle.cardDrawable(this, state, cornerDp = 12f)
         tabManager.darkTheme = dark
+        if (newTabView.parent != null) {
+            newTabView.applyState(NativeBridge.call("newTabState"), activeIsPrivate)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        chromeBar.applyResponsiveLayout()
+        newTabView.refreshResponsive()
+    }
+
+    private fun reloadOrStopActiveTab() {
+        val wv = tabManager.getAwake(activeTabId)
+        if (activeDisplayUrl == "gunwale://newtab" || wv == null) {
+            newTabView.applyState(NativeBridge.call("newTabState"), activeIsPrivate)
+            return
+        }
+        if (chromeBar.isPageLoading()) {
+            wv.stopLoading()
+            chromeBar.setProgress(0)
+        } else {
+            wv.reload()
+        }
+    }
+
+    private fun toggleDesktopSite() {
+        val next = tabManager.toggleDesktopMode(activeTabId)
+        chromeBar.setDesktopMode(next)
+        Toast.makeText(
+            this,
+            if (next) "Desktop site enabled" else "Mobile site enabled",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     private fun setupBackNavigation() {
@@ -426,19 +473,37 @@ class MainActivity : AppCompatActivity() {
             suggestionsBox.visibility = View.GONE
             return
         }
-        for (i in 0 until items.length().coerceAtMost(5)) {
+        val s = uiThemeState.uiScale
+        val padH = UiStyle.dp(this, 16, s)
+        val padV = UiStyle.dp(this, 11, s)
+        suggestionsBox.background = UiStyle.cardDrawable(this, uiThemeState, cornerDp = 12f)
+        for (i in 0 until items.length().coerceAtMost(6)) {
             val item = items.optJSONObject(i) ?: continue
             val url = item.optString("url")
             val title = item.optString("title").ifBlank { url }
-            val row = TextView(this).apply {
-                text = "$title\n$url"
-                setTextColor(Color.parseColor("#EEF1F6"))
-                setPadding(36, 20, 36, 20)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(padH, padV, padH, padV)
+                UiStyle.applyRipple(this)
                 setOnClickListener {
                     suggestionsBox.visibility = View.GONE
                     submitInput(url)
                 }
             }
+            row.addView(TextView(this).apply {
+                text = title
+                setTextColor(uiThemeState.textColor)
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, UiStyle.sp(14f, s))
+                isSingleLine = true
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            row.addView(TextView(this).apply {
+                text = url
+                setTextColor(uiThemeState.mutedTextColor)
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, UiStyle.sp(11.5f, s))
+                isSingleLine = true
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            })
             suggestionsBox.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         suggestionsBox.visibility = View.VISIBLE
@@ -458,6 +523,7 @@ class MainActivity : AppCompatActivity() {
         }
         chromeBar.setUrl(activeDisplayUrl, activeIsPrivate, activeBlockedCount)
         chromeBar.setTabCount(tabs.length(), activeIsPrivate)
+        chromeBar.setDesktopMode(tabManager.isDesktopMode(activeTabId))
         activeMediaCount = if (activeTabId >= 0) {
             NativeBridge.call("gd3ListMedia", JSONObject().put("tabId", activeTabId)).optInt("count", 0)
         } else {
@@ -470,6 +536,7 @@ class MainActivity : AppCompatActivity() {
         val tabs = state.optJSONArray("tabs") ?: JSONArray()
         TabSwitcherSheet(
             context = this,
+            theme = uiThemeState,
             onSelectTab = { id -> switchToTab(id) },
             onCloseTab = { id ->
                 tabManager.closeTab(id)
@@ -516,11 +583,14 @@ class MainActivity : AppCompatActivity() {
     private fun showOverflowMenu() {
         val popup = PopupMenu(this, chromeBar, Gravity.END)
         val mediaLabel = if (activeMediaCount > 0) "Detected media ($activeMediaCount)" else "Detected media"
+        val desktopLabel = if (tabManager.isDesktopMode(activeTabId)) "☑ Desktop site" else "☐ Desktop site"
         val items = listOf(
             "New tab", "New private tab", "Bookmark page",
+            desktopLabel, "Forward", "Reload",
             "Bookmarks", "History", "Downloads", "Passwords",
             "Statistics", mediaLabel, "Send page to GD3",
-            "Ghost Downloader 3", "Reload", "Share", "Settings", "About"
+            "Ghost Downloader 3", "Frosted glass & UI scale",
+            "Share", "Settings", "About"
         )
         items.forEachIndexed { idx, label -> popup.menu.add(0, idx, idx, label) }
         popup.setOnMenuItemClickListener { item ->
@@ -536,28 +606,96 @@ class MainActivity : AppCompatActivity() {
                     val msg = if (activeIsPrivate) "Disabled in Private Mode" else if (res.optBoolean("bookmarked")) "Bookmarked" else "Bookmark removed"
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 }
-                3 -> openInternalPage("bookmarks")
-                4 -> openInternalPage("history")
-                5 -> openInternalPage("downloads")
-                6 -> openInternalPage("passwords")
-                7 -> openInternalPage("stats")
-                8 -> openMediaSniffer()
-                9 -> sendCurrentPageToGd3()
-                10 -> showGd3SettingsDialog()
-                11 -> tabManager.getAwake(activeTabId)?.reload()
-                12 -> {
+                3 -> toggleDesktopSite()
+                4 -> {
+                    val wv = tabManager.getAwake(activeTabId)
+                    if (wv != null && wv.canGoForward()) wv.goForward()
+                    else Toast.makeText(this, "No forward page", Toast.LENGTH_SHORT).show()
+                }
+                5 -> reloadOrStopActiveTab()
+                6 -> openInternalPage("bookmarks")
+                7 -> openInternalPage("history")
+                8 -> openInternalPage("downloads")
+                9 -> openInternalPage("passwords")
+                10 -> openInternalPage("stats")
+                11 -> openMediaSniffer()
+                12 -> sendCurrentPageToGd3()
+                13 -> showGd3SettingsDialog()
+                14 -> showAppearanceDialog()
+                15 -> {
                     val share = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, activeDisplayUrl)
                     }
                     startActivity(Intent.createChooser(share, "Share link"))
                 }
-                13 -> openInternalPage("settings")
-                14 -> openInternalPage("about")
+                16 -> openInternalPage("settings")
+                17 -> openInternalPage("about")
             }
             true
         }
         popup.show()
+    }
+
+    private fun showAppearanceDialog() {
+        val currentTokens = NativeBridge.call("themeTokens")
+        val currentFrosted = currentTokens.optBoolean("frostedGlass", false)
+        val currentScale = currentTokens.optInt("uiScale", 100).coerceIn(85, 125)
+        val pad = UiStyle.dp(this, 16)
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        val frostedBox = CheckBox(this).apply {
+            text = "Frosted glass UI (translucent chrome, cards & backdrop blur on Android 12+)"
+            isChecked = currentFrosted
+        }
+        val scaleLabel = TextView(this).apply {
+            text = "UI scale: $currentScale%"
+            setPadding(0, pad, 0, pad / 3)
+        }
+        val scaleValues = intArrayOf(85, 90, 95, 100, 105, 110, 115, 120)
+        val initialIdx = scaleValues.indices.minByOrNull { kotlin.math.abs(scaleValues[it] - currentScale) } ?: 3
+        val scaleBar = android.widget.SeekBar(this).apply {
+            max = scaleValues.size - 1
+            progress = initialIdx
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                    scaleLabel.text = "UI scale: ${scaleValues[p.coerceIn(0, scaleValues.size - 1)]}%"
+                }
+                override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {}
+            })
+        }
+        val noteTv = TextView(this).apply {
+            text = "Tip: Chrome adapts automatically to phone & tablet widths (Back/Forward/Desktop buttons appear on tablets)."
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(uiThemeState.mutedTextColor)
+            setPadding(0, pad / 2, 0, 0)
+        }
+
+        container.addView(frostedBox)
+        container.addView(scaleLabel)
+        container.addView(scaleBar)
+        container.addView(noteTv)
+
+        AlertDialog.Builder(this)
+            .setTitle("Appearance & Glass")
+            .setView(container)
+            .setPositiveButton("Apply") { _, _ ->
+                val chosenScale = scaleValues[scaleBar.progress.coerceIn(0, scaleValues.size - 1)]
+                val updated = NativeBridge.call(
+                    "setUiPrefs",
+                    JSONObject()
+                        .put("frostedGlass", frostedBox.isChecked)
+                        .put("uiScale", chosenScale)
+                )
+                applyTheme(updated)
+                Toast.makeText(this, "Applied: $chosenScale% · Frosted ${if (frostedBox.isChecked) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun cookieForTab(isPrivate: Boolean, url: String): String? {
@@ -581,6 +719,7 @@ class MainActivity : AppCompatActivity() {
 
         MediaSnifferSheet(
             context = this,
+            theme = uiThemeState,
             onSendToGd3 = { mediaUrl, kind, title ->
                 val cookie = cookieForTab(isPrivate, mediaUrl).orEmpty()
                 val source = if (kind == "m3u8" || kind == "dash") "page_media" else "resource"
@@ -604,8 +743,24 @@ class MainActivity : AppCompatActivity() {
                 activeMediaCount = 0
                 Toast.makeText(this, "Cleared detected media", Toast.LENGTH_SHORT).show()
             },
-            onOpenSettings = { showGd3SettingsDialog() }
-        ).show(items, isPrivate, gd3Installed, tabUrl)
+            onOpenSettings = { showGd3SettingsDialog() },
+            onSizeResolved = { mediaUrl, sizeBytes ->
+                NativeBridge.call(
+                    "gd3UpdateMediaSize",
+                    JSONObject()
+                        .put("tabId", tabId)
+                        .put("url", mediaUrl)
+                        .put("size", sizeBytes)
+                )
+            }
+        ).show(
+            items = items,
+            isPrivate = isPrivate,
+            gd3Installed = gd3Installed,
+            pageUrl = tabUrl,
+            userAgent = ua,
+            cookieProvider = { u -> cookieForTab(isPrivate, u) }
+        )
     }
 
     private fun sendCurrentPageToGd3() {

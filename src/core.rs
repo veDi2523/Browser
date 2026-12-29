@@ -1136,6 +1136,8 @@ impl BrowserCore {
             "accent": accent,
             "dark": is_dark,
             "corners": format!("{:?}", self.config.appearance.corner_style).to_lowercase(),
+            "frostedGlass": self.config.appearance.frosted_glass,
+            "uiScale": self.config.appearance.ui_scale,
         })
         .to_string()
     }
@@ -1343,6 +1345,33 @@ impl BrowserCore {
     /// Clear sniffed media list for `tab_id`.
     pub fn gd3_clear_media(&mut self, tab_id: TabId) {
         self.sniffed_media.remove(&tab_id);
+    }
+
+    /// Cache a probed Content-Length file size (bytes) for a sniffed media item.
+    pub fn gd3_update_media_size(&mut self, tab_id: TabId, url: &str, size: u64) -> bool {
+        if size == 0 {
+            return false;
+        }
+        if let Some(items) = self.sniffed_media.get_mut(&tab_id)
+            && let Some(item) = items.iter_mut().find(|m| m.url == url)
+        {
+            item.size = size;
+            return true;
+        }
+        false
+    }
+
+    /// Update native Android UI appearance preferences (`frostedGlass`, `uiScale`).
+    pub fn set_ui_prefs(&mut self, patch: &Value) -> String {
+        if let Some(v) = patch.get("frostedGlass").and_then(Value::as_bool) {
+            self.config.appearance.frosted_glass = v;
+        }
+        if let Some(v) = patch.get("uiScale").and_then(Value::as_u64) {
+            self.config.appearance.ui_scale = v.min(200) as u32;
+        }
+        self.config.sanitize();
+        self.save_config();
+        self.theme_tokens_json()
     }
 
     #[cfg(test)]
@@ -1799,5 +1828,31 @@ mod tests {
         core.on_page_started(tab, "https://other.example/");
         let after_nav: Value = serde_json::from_str(&core.gd3_list_media_json(tab)).unwrap();
         assert_eq!(after_nav["count"], 0);
+    }
+
+    #[test]
+    fn ui_prefs_and_media_size_cache_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = test_core(dir.path());
+        let tokens: Value = serde_json::from_str(&core.set_ui_prefs(&json!({
+            "frostedGlass": true,
+            "uiScale": 116,
+        })))
+        .unwrap();
+        assert_eq!(tokens["frostedGlass"], true);
+        assert_eq!(tokens["uiScale"], 115);
+
+        let tab = core.new_tab(Some("https://video.example/watch"), false);
+        assert!(core.gd3_sniff_media(
+            tab,
+            "https://cdn.example/clip.mp4",
+            "video/mp4",
+            "https://video.example/watch",
+            "Clip",
+        ));
+        assert!(core.gd3_update_media_size(tab, "https://cdn.example/clip.mp4", 12_345_678));
+        assert!(!core.gd3_update_media_size(tab, "https://cdn.example/clip.mp4", 0));
+        let listed: Value = serde_json::from_str(&core.gd3_list_media_json(tab)).unwrap();
+        assert_eq!(listed["items"][0]["size"], 12_345_678);
     }
 }

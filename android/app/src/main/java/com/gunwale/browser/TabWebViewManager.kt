@@ -53,6 +53,8 @@ class TabWebViewManager(
     private val tabPrivate = mutableMapOf<Long, Boolean>()
     private val tabAudio = mutableMapOf<Long, Boolean>()
     private val tabTokens = mutableMapOf<Long, String>()
+    private val tabDesktopMode = mutableMapOf<Long, Boolean>()
+    private var defaultMobileUa: String = ""
 
     // Bounded in-memory LRU cache for sleeping tabs' WebView state (never persisted to disk).
     private val savedStates = object : LinkedHashMap<Long, Bundle>(MAX_SAVED_STATES, 0.75f, true) {
@@ -64,6 +66,42 @@ class TabWebViewManager(
     var darkTheme: Boolean = true
     var activeTabId: Long = -1L
         private set
+
+    fun isDesktopMode(tabId: Long): Boolean = tabDesktopMode[tabId] == true
+
+    fun toggleDesktopMode(tabId: Long): Boolean {
+        val next = !(tabDesktopMode[tabId] == true)
+        setDesktopMode(tabId, next)
+        return next
+    }
+
+    fun setDesktopMode(tabId: Long, enabled: Boolean) {
+        tabDesktopMode[tabId] = enabled
+        val wv = webViews[tabId] ?: return
+        applyUserAgentMode(wv, enabled)
+        val url = wv.url.orEmpty()
+        if (url.startsWith("http://") || url.startsWith("https://")) {
+            wv.reload()
+        }
+    }
+
+    private fun applyUserAgentMode(wv: WebView, desktop: Boolean) {
+        if (defaultMobileUa.isEmpty()) {
+            defaultMobileUa = wv.settings.userAgentString
+        }
+        if (desktop) {
+            val chromeVer = Regex("Chrome/([0-9.]+)").find(defaultMobileUa)?.groupValues?.getOrNull(1)
+                ?: "131.0.0.0"
+            wv.settings.userAgentString =
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVer Safari/537.36"
+            wv.settings.useWideViewPort = true
+            wv.settings.loadWithOverviewMode = true
+        } else {
+            wv.settings.userAgentString = defaultMobileUa
+            wv.settings.useWideViewPort = true
+            wv.settings.loadWithOverviewMode = true
+        }
+    }
 
     init {
         // Clean up any leftover private profile from a previous killed process.
@@ -195,6 +233,12 @@ class TabWebViewManager(
         wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             onDownloadRequested(tabId, isPrivate, url, userAgent, contentDisposition, mimeType)
         }
+        if (defaultMobileUa.isEmpty()) {
+            defaultMobileUa = wv.settings.userAgentString
+        }
+        if (tabDesktopMode[tabId] == true) {
+            applyUserAgentMode(wv, true)
+        }
         return wv
     }
 
@@ -276,6 +320,7 @@ class TabWebViewManager(
         val wasPrivate = tabPrivate.remove(tabId) == true
         tabAudio.remove(tabId)
         tabTokens.remove(tabId)
+        tabDesktopMode.remove(tabId)
         webViews.remove(tabId)?.let { wv ->
             wv.stopLoading()
             wv.removeAllViews()
@@ -293,6 +338,7 @@ class TabWebViewManager(
             tabPrivate.remove(id)
             tabAudio.remove(id)
             tabTokens.remove(id)
+            tabDesktopMode.remove(id)
             webViews.remove(id)?.let { wv ->
                 wv.stopLoading()
                 wv.removeAllViews()
