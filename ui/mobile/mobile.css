@@ -113,12 +113,24 @@ input[type="password"] {
 
   .setting {
     flex-direction: column !important;
+    flex-wrap: nowrap !important;
     align-items: stretch !important;
-    gap: 10px !important;
+    min-height: 0 !important;
+    gap: 8px !important;
     padding: 12px 14px !important;
   }
 
-  .setting > .text,
+  .setting > * {
+    flex: none !important;
+    flex-basis: auto !important;
+    min-width: 0 !important;
+  }
+
+  .setting > .text {
+    height: auto !important;
+    width: 100% !important;
+  }
+
   .setting > .control,
   .setting select,
   .setting .field,
