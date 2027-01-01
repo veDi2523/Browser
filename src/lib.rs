@@ -38,5 +38,6 @@ pub mod stats;
 pub mod storage;
 pub mod tabs;
 pub mod userscripts;
+pub mod video_ads;
 pub mod vault;
 pub mod zoom;

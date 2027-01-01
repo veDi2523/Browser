@@ -818,11 +818,24 @@ impl BrowserCore {
             return json!({"css": "", "js": ""}).to_string();
         }
         let host = navigation::host_of(url);
-        let js = privacy::build_protection_script(
+        let mut js = privacy::build_protection_script(
             &self.config.privacy,
             host.as_deref(),
             self.session_seed,
         );
+        if self.config.privacy.ad_blocker && self.config.adblock.enabled {
+            let yt = crate::video_ads::script(
+                self.session_seed,
+                &self.config.adblock,
+                &self.config.privacy.paused_sites,
+            );
+            if !yt.is_empty() {
+                if !js.is_empty() {
+                    js.push('\n');
+                }
+                js.push_str(&yt);
+            }
+        }
         let css = if self.config.privacy.ad_blocker && self.config.adblock.cosmetic_hiding {
             self.adblock_engine.cosmetic_css_for(url).unwrap_or_default()
         } else {
